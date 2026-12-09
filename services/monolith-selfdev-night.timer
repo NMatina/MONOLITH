@@ -1,0 +1,9 @@
+[Unit]
+Description=Start MONOLITH's nightly self-improvement window
+
+[Timer]
+OnCalendar=*-*-* @NIGHT_START@:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

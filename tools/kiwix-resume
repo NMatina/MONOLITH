@@ -1,0 +1,7 @@
+#!/bin/bash
+[ -r /etc/monolith/monolith.conf ] && . /etc/monolith/monolith.conf; MONO_DATA=${MONO_DATA:-$HOME/monolith}
+D=$MONO_DATA/kiwix; cd "$D" || exit 1
+while read -r p; do [ -z "$p" ] && continue; n=$(basename "$p"); [ -f "library/$n" ] && continue; [ -f "$n.aria2" ] || continue
+  pgrep -f "aria2c.*$n" >/dev/null && { echo "already running: $n"; continue; }
+  nohup aria2c -c -x 8 -s 8 --file-allocation=none --console-log-level=warn --follow-metalink=mem "https://download.kiwix.org/zim/$p.meta4" > "download-${n%.zim}.log" 2>&1 &
+  echo "resumed: $n"; done < downloading.txt

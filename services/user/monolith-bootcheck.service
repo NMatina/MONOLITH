@@ -1,0 +1,11 @@
+[Unit]
+Description=MONOLITH boot check (writes a report only when something is wrong)
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/monolith/monolith.conf
+ExecStart=/usr/bin/python3 @PREFIX@/tools/monolith-bootcheck.py
+Nice=10
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,12 @@
+# models and weights never go in the repo
+*.gguf
+*.safetensors
+models/
+# personal settings, state and logs
+monolith.env
+!config/monolith.env.example
+state/
+*.log
+.env
+__pycache__/
+*.pyc

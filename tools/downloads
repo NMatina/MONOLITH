@@ -1,0 +1,46 @@
+#!/bin/bash
+[ -r /etc/monolith/monolith.conf ] && . /etc/monolith/monolith.conf; MONO_DATA=${MONO_DATA:-$HOME/monolith}
+# live view of ACTIVE downloads only. q = quit
+D=$MONO_DATA/kiwix; C=$D/.meta-sizes; G=$MONO_DATA/books/gutenberg; touch "$C" 2>/dev/null
+R=$'\e[0m'; BO=$'\e[1m'; CY=$'\e[38;5;45m'; YE=$'\e[38;5;220m'; GN=$'\e[38;5;46m'; GY=$'\e[38;5;244m'; RD=$'\e[38;5;196m'
+GR=(196 202 208 214 220 226 190 154 118 82 46); EI=("" ▏ ▎ ▍ ▌ ▋ ▊ ▉)
+hs(){ numfmt --to=iec --suffix=B --format=%.1f "${1:-0}"; }
+alloc(){ local b s; read -r b s < <(stat -c '%b %B' "$1" 2>/dev/null); echo $(( ${b:-0} * ${s:-0} )); }
+bar(){ local bp=$1 w=$2 e f r s="" i c; ((bp>10000)) && bp=10000; e=$((bp*w*8/10000)); f=$((e/8)); r=$((e%8))
+  for ((i=0;i<w;i++)); do c=${GR[$((i*10/w))]}; if ((i<f)); then s+=$'\e[38;5;'$c'm█'; elif ((i==f && r>0)); then s+=$'\e[38;5;'$c'm'${EI[$r]}; else s+=$'\e[38;5;237m░'; fi; done; printf '%s\e[0m' "$s"; }
+eta(){ local s=$1; ((s<=0)) && { echo "--"; return; }; ((s<3600)) && printf '%dm%02ds' $((s/60)) $((s%60)) || printf '%dh%02dm' $((s/3600)) $((s%3600/60)); }
+size(){ local n=$1 t p; t=$(grep "^$n " "$C" 2>/dev/null | tail -1 | cut -d' ' -f2); [ -n "$t" ] && { echo $t; return; }
+  p=$(grep "/$n\$" $D/downloading.txt 2>/dev/null | head -1); [ -z "$p" ] && { echo 0; return; }
+  t=$(curl -sL -m 10 "https://download.kiwix.org/zim/$p.meta4" | grep -o '<size>[0-9]*' | head -1 | cut -d'>' -f2); [ -n "$t" ] && echo "$n $t" >> "$C"; echo ${t:-0}; }
+declare -A TOT PREV PT SPD
+cleanup(){ printf '\e[?7h'; tput cnorm; tput rmcup; exit 0; }; trap cleanup INT TERM
+tput smcup; tput civis; printf '\e[?7l'; clear
+while :; do
+  now=${EPOCHREALTIME/./}; cols=$(tput cols); rows=$(tput lines); W=$((cols-58)); ((W>40)) && W=40; ((W<12)) && W=12
+  L=(); tot_sp=0; tot_h=0; tot_t=0
+  for f in "$D"/*.zim; do [ -f "$f" ] || continue; n=$(basename "$f")
+    [ -f "$f.aria2" ] || pgrep -f "aria2c.*$n" >/dev/null || continue
+    [ -z "${TOT[$n]}" ] && TOT[$n]=$(size "$n"); t=${TOT[$n]}; h=$(alloc "$f")
+    if [ -n "${PREV[$n]}" ]; then dt=$((now-${PT[$n]})); ((dt>0)) && s=$(( (h-${PREV[$n]})*1000000/dt )) || s=0; ((s<0)) && s=0
+      SPD[$n]=$(( (${SPD[$n]:-$s}*7 + s*3)/10 )); fi; PREV[$n]=$h; PT[$n]=$now; sp=${SPD[$n]:-0}
+    bp=0; ((t>0)) && bp=$((h*10000/t)); e=0; ((sp>0 && t>h)) && e=$(((t-h)/sp))
+    pgrep -f "aria2c.*$n" >/dev/null && st="${GN}●${R}" || st="${RD}■${R}"
+    nm=${n%.zim}; nm=${nm:0:30}
+    L+=("$(printf '%05d' $((10000-bp)))$st $(printf '%-30s' "$nm") $(bar $bp $W) $(printf '%3d.%d%%' $((bp/100)) $((bp%100/10))) $(printf '%8s/%-8s' "$(hs $h)" "$(hs $t)") ${CY}$(printf '%9s' "$(hs $sp)/s")${R} ${YE}$(eta $e)${R}")
+    ((tot_sp+=sp)); ((tot_h+=h)); ((tot_t+=t)); done
+  mapfile -t L < <(printf '%s\n' "${L[@]}" | sort | cut -c6-)
+  out="${BO}${CY}⬇ MONOLITH DOWNLOADS${R}   ${GY}$(date +%H:%M:%S)   ${#L[@]} active   [q] quit${R}"$'\e[K\n'
+  out+="${GY}$(printf '━%.0s' $(seq 1 $((cols-2))))${R}"$'\e[K\n'
+  [ ${#L[@]} -eq 0 ] && out+="  ${GY}nothing downloading${R}"$'\e[K\n'
+  for l in "${L[@]}"; do [ -n "$l" ] && out+="$l"$'\e[K\n'; done
+  if pgrep -f gutenberg/grab.sh >/dev/null; then ln=$(tail -1 $G/grab.log 2>/dev/null)
+    if [[ $ln =~ ([a-z0-9]+):\ ([0-9]+)\ of\ ([0-9]+) ]]; then bp=$((BASH_REMATCH[2]*10000/BASH_REMATCH[3]))
+      out+="${GN}●${R} $(printf '%-30s' "gutenberg ${BASH_REMATCH[1]}") $(bar $bp $W) $(printf '%3d.%d%%' $((bp/100)) $((bp%100/10))) ${BASH_REMATCH[2]} of ${BASH_REMATCH[3]} books"$'\e[K\n'
+    else out+="${YE}●${R} $(printf '%-30s' 'gutenberg books') ${GY}${ln:0:60}${R}"$'\e[K\n'; fi; fi
+  obp=0; ((tot_t>0)) && obp=$((tot_h*10000/tot_t)); ee=0; ((tot_sp>0 && tot_t>tot_h)) && ee=$(((tot_t-tot_h)/tot_sp))
+  out+=$'\e[K\n'"${BO}TOTAL$(printf '%27s' '') $(bar $obp $W) $(printf '%3d.%d%%' $((obp/100)) $((obp%100/10))) $(printf '%8s/%-8s' "$(hs $tot_h)" "$(hs $tot_t)") ${CY}$(printf '%9s' "$(hs $tot_sp)/s")${R} ${YE}$(eta $ee)${R}"$'\e[K\n'
+  out+="${GY}● downloading  ■ stopped (press r in 'library' to resume)${R}"$'\e[K\n'
+  mapfile -t LN <<< "${out%$'\n'}"; ((${#LN[@]}>rows-1)) && LN=("${LN[@]:0:$((rows-1))}")
+  printf '\e[H'; printf '%s\e[K\n' "${LN[@]}"; printf '\e[J'
+  read -rsn1 -t 2 k; [ "$k" = q ] && cleanup
+done

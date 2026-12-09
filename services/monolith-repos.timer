@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly MONOLITH repo backups
+
+[Timer]
+OnCalendar=*-*-* 01:47:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

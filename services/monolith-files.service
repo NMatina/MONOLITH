@@ -1,0 +1,18 @@
+[Unit]
+Description=MONOLITH files agent (approved file changes only)
+After=network.target
+
+[Service]
+User=@USER@
+Group=@USER@
+EnvironmentFile=/etc/monolith/monolith.conf
+ExecStart=/usr/bin/python3 @PREFIX@/tools/monolith-files-agent
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=@HOME@
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,66 @@
+#!/bin/bash
+# shellcheck disable=SC2226  # "ln" is this script's own print-a-line function
+[ -r /etc/monolith/monolith.conf ] && . /etc/monolith/monolith.conf; MONO_DATA=${MONO_DATA:-$HOME/monolith}
+D=$MONO_DATA/kiwix; L=$D/library; C=$D/.meta-sizes; touch "$C"
+R=$'\e[0m'; BO=$'\e[1m'; CY=$'\e[38;5;45m'; YE=$'\e[38;5;220m'; GN=$'\e[38;5;46m'; RD=$'\e[38;5;196m'; GY=$'\e[38;5;244m'
+GR=(196 202 208 214 220 226 190 154 118 82 46); EI=("" ▏ ▎ ▍ ▌ ▋ ▊ ▉); SP=(▁ ▂ ▃ ▄ ▅ ▆ ▇ █); SPIN=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+hs(){ numfmt --to=iec --suffix=B --format=%.1f "${1:-0}"; }
+alloc(){ local b s; read -r b s < <(stat -c '%b %B' "$1" 2>/dev/null); echo $(( ${b:-0} * ${s:-0} )); }
+bar(){ local bp=$1 w=$2 e f r s="" i c; ((bp>10000)) && bp=10000; e=$((bp*w*8/10000)); f=$((e/8)); r=$((e%8))
+  for ((i=0;i<w;i++)); do c=${GR[$((i*10/w))]}
+    if ((i<f)); then s+=$'\e[38;5;'$c'm█'; elif ((i==f && r>0)); then s+=$'\e[38;5;'$c'm'${EI[$r]}; else s+=$'\e[38;5;237m░'; fi; done
+  printf '%s\e[0m' "$s"; }
+pc(){ printf '%d.%02d%%' $(($1/100)) $(($1%100)); }
+spark(){ local max=1 v s=""; for v in $1; do ((v>max)) && max=$v; done; for v in $1; do s+=${SP[$((v*7/max))]}; done; printf '%s%s%s' "$CY" "$s" "$R"; }
+eta(){ local s=$1; ((s<=0)) && { echo "--"; return; }; ((s<3600)) && printf '%dm%02ds' $((s/60)) $((s%60)) || printf '%dh%02dm' $((s/3600)) $((s%3600/60)); }
+getsize(){ local n=$1 p=$2 t; t=$(grep "^$n " "$C" | tail -1 | cut -d' ' -f2)
+  if [ -z "$t" ]; then t=$(curl -sL -m 15 "https://download.kiwix.org/zim/$p.meta4" | grep -o '<size>[0-9]*' | head -1 | cut -d'>' -f2)
+    [ -z "$t" ] && t=$(curl -sIL -m 15 "https://download.kiwix.org/zim/$p" | grep -i '^content-length' | tail -1 | tr -dc 0-9)
+    [ -n "$t" ] && echo "$n $t" >> "$C"; fi; echo "${t:-0}"; }
+declare -A TOT PREV PT HIST
+mapfile -t DL < <(grep -v '^[[:space:]]*$' "$D/downloading.txt" 2>/dev/null)
+echo "loading sizes..."; for p in "${DL[@]}"; do n=$(basename "$p"); TOT[$n]=$(getsize "$n" "$p"); done
+cleanup(){ tput cnorm; tput rmcup; exit 0; }; trap cleanup INT TERM
+tput smcup; tput civis; clear; tick=0; msg=""
+while :; do
+  now=${EPOCHREALTIME/./}; cols=$(tput cols); W=$((cols-24)); ((W>60)) && W=60; ((W<20)) && W=20
+  out=""; ln(){ out+="$1"$'\e[K\n'; }; doneb=0; allb=0; c=0
+  ln "${BO}${CY}◆ MONOLITH ▸ OFFLINE LIBRARY${R}   ${GY}$(date +%H:%M:%S)   [q] quit  [r] resume downloads${R}"
+  ln "${GY}$(printf '━%.0s' $(seq 1 $((W+22))))${R}"; [ -n "$msg" ] && ln "  ${YE}$msg${R}"; ln ""
+  ln "${BO}⬇  DOWNLOADING${R}"; any=0
+  for p in "${DL[@]}"; do n=$(basename "$p"); f="$D/$n"; [ -f "$L/$n" ] && continue; t=${TOT[$n]:-0}; h=$(alloc "$f")
+    [ ! -f "$f.aria2" ] && ((t>0 && h>=t)) && continue; any=1
+    if [ -n "${PREV[$n]}" ]; then dt=$((now-${PT[$n]})); sp=0; ((dt>0)) && sp=$(( (h-${PREV[$n]})*1000000/dt )); ((sp<0)) && sp=0
+      HIST[$n]=$(echo ${HIST[$n]} $sp | tr ' ' '\n' | tail -40 | tr '\n' ' '); fi
+    PREV[$n]=$h; PT[$n]=$now
+    avg=$(echo ${HIST[$n]} | tr ' ' '\n' | tail -10 | awk '{s+=$1;c++} END{printf "%d", c?s/c:0}')
+    run=0; pgrep -f "aria2c.*$n" >/dev/null && run=1; pgrep -f "wget.*$n" >/dev/null && run=1
+    bp=0; ((t>0)) && bp=$((h*10000/t))
+    ln "  ${BO}${n%.zim}${R}"
+    ln "  $(bar $bp $W) ${BO}$(pc $bp)${R}"
+    if ((run)); then e=0; ((avg>0 && t>h)) && e=$(((t-h)/avg))
+      ln "  ${GN}● LIVE${R}  $(hs $h) / $(hs $t)   ${CY}↓ $(hs $avg)/s${R}   ETA ${YE}$(eta $e)${R}   $(spark "${HIST[$n]}")"
+    else ln "  ${RD}■ STOPPED${R}  $(hs $h) / $(hs $t)   ${GY}press r to resume${R}"; fi
+    ln ""; ((doneb+=h)); ((allb+=t)); done
+  ((any==0)) && { ln "  ${GY}nothing downloading${R}"; ln ""; }
+  ln "${BO}⏳ CHECKING → SHELF${R}"; w=0
+  cur=$(basename "$(pgrep -af zimcheck | grep -o '[^ ]*\.zim' | head -1)" 2>/dev/null); shv=0; pgrep -f SHELF_DONE >/dev/null && shv=1
+  for f in "$D"/*.zim; do [ -f "$f" ] || continue; n=$(basename "$f")
+    if printf '%s\n' "${DL[@]}" | grep -q "/$n\$"; then [ -f "$f.aria2" ] && continue; h=$(alloc "$f"); ((h<${TOT[$n]:-0})) && continue; fi
+    w=1; sz=$(stat -c %s "$f"); ((doneb+=sz)); ((allb+=sz))
+    if grep -q "BROKEN $n" "$D/shelve.log" 2>/dev/null; then st="${RD}✖ broken${R}"
+    elif [ "$n" = "$cur" ]; then st="${YE}${SPIN[$((tick%10))]} checking${R}"
+    elif ((shv)); then st="${GY}· queued${R}"; else st="${GY}· waiting${R}"; fi
+    ln "  $(printf '%-46s %9s' "${n%.zim}" "$(hs $sz)")  $st"; done
+  ((w==0)) && ln "  ${GY}none${R}"; ln ""
+  ln "${BO}✅ ON THE SHELF${R}  ${GY}localhost:8890${R}"; i=0; row=""; cw=$(( (cols-6)/2 )); ((cw>52)) && cw=52; nw=$((cw-12))
+  for f in "$L"/*.zim; do [ -f "$f" ] || continue; n=$(basename "$f" .zim); sz=$(stat -c %s "$f"); ((doneb+=sz)); ((allb+=sz)); ((c++))
+    cell="${GN}✔${R} $(printf '%-*s %8s' $nw "${n:0:$nw}" "$(hs $sz)")"
+    if ((i%2==0)); then row="  $cell"; else ln "$row   $cell"; row=""; fi; ((i++)); done
+  [ -n "$row" ] && ln "$row"; ln ""
+  obp=0; ((allb>0)) && obp=$((doneb*10000/allb))
+  ln "${BO}TOTAL${R}  $(bar $obp $W) ${BO}$(pc $obp)${R}"
+  ln "       $(hs $doneb) / $(hs $allb)  ·  $c books on shelf  ·  disk free $(df -h / | awk 'NR==2{print $4}')"
+  printf '\e[H%s\e[J' "$out"
+  read -rsn1 -t 2 k; case $k in q) cleanup;; r) msg="$(kiwix-resume 2>&1 | tail -1)";; esac; ((tick++))
+done

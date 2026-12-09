@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+import json, os, re, sys, time, shutil, urllib.request
+import os as _os
+def _mono_data():
+    try:
+        for line in open("/etc/monolith/monolith.conf"):
+            k, _, v = line.strip().partition("=")
+            if k == "MONO_DATA":
+                return v.strip().strip('"')
+    except OSError:
+        pass
+    return _os.path.expanduser("~/monolith")
+MONO_DATA = _os.environ.get("MONO_DATA") or _mono_data()
+
+SECRET = open(MONO_DATA + '/kiwix/.rpc-secret').read().strip()
+LIB = MONO_DATA + '/kiwix/library'
+G, Y, R, D, B, X = '\033[32m', '\033[33m', '\033[31m', '\033[90m', '\033[1m', '\033[0m'
+RANK = {'active': 0, 'waiting': 1, 'paused': 2, 'complete': 3, 'error': 4, 'removed': 5}
+retries, last_try = {}, {}
+
+def rpc(method, *params):
+    body = json.dumps({"jsonrpc": "2.0", "id": "k", "method": "aria2." + method,
+                       "params": ["token:" + SECRET, *params]}).encode()
+    req = urllib.request.Request("http://127.0.0.1:6800/jsonrpc", body, {"Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(req, timeout=5))["result"]
+
+def label(name):
+    n = re.sub(r'_\d{4}-\d{2}\.zim$', '', name)
+    n = n.replace('.stackexchange.com', ' SE').replace('libretexts.org', 'libretexts')
+    n = n.replace('_en_all', '').replace('_en_', ' ').replace('_maxi', '').replace('_nopic', '')
+    return n.replace('_', ' ')[:20]
+
+def bar(p, color, w=20):
+    n = int(p * w)
+    return color + '█' * n + D + '░' * (w - n) + X
+
+def hms(sec):
+    sec = int(sec)
+    return f"{sec // 3600}h{sec % 3600 // 60:02d}m"
+
+def show(retry):
+    try:
+        items = rpc('tellActive') + rpc('tellWaiting', 0, 1000) + rpc('tellStopped', 0, 1000)
+        up = True
+    except Exception:
+        items, up = [], False
+    rows = {}
+    for it in items:
+        f = (it.get('files') or [{}])[0]
+        name = os.path.basename(f.get('path', ''))
+        if not name.endswith('.zim'):
+            continue
+        if name not in rows or RANK.get(it['status'], 9) < RANK.get(rows[name]['status'], 9):
+            rows[name] = it
+    if retry:
+        for name, it in list(rows.items()):
+            if it['status'] == 'error' and time.time() - last_try.get(name, 0) > 60:
+                uris = list({u['uri'] for u in it['files'][0].get('uris', [])})
+                if uris:
+                    try:
+                        rpc('addUri', uris, {"dir": it['dir'], "out": name})
+                        rpc('removeDownloadResult', it['gid'])
+                        retries[name] = retries.get(name, 0) + 1
+                        last_try[name] = time.time()
+                    except Exception:
+                        pass
+    left = speed = busy = errs = ndone = 0
+    lines = []
+    for name in sorted(rows, key=lambda n: (RANK.get(rows[n]['status'], 9), n)):
+        it = rows[name]; st = it['status']
+        total, done = int(it['totalLength']), int(it['completedLength'])
+        spd = int(it.get('downloadSpeed', 0))
+        p = 1 if st == 'complete' else (done / total if total else 0)
+        tot = f"{total/1e9:5.1f}G" if total else "  ?  "
+        if st == 'active':
+            busy += 1; speed += spd; left += max(total - done, 0)
+            e = hms((total - done) / spd) if spd and total else '--'
+            c, info = Y, f"{Y}{spd/1e6:4.1f}MB/s {e}{X}"
+        elif st in ('waiting', 'paused'):
+            busy += 1; c, info = D, f"{D}waiting{X}"
+        elif st == 'complete':
+            ndone += 1; c, info = G, f"{G}DONE{X}"
+        elif st == 'error':
+            errs += 1; c, info = R, f"{R}ERROR retry {retries.get(name,0)}{X}"
+        else:
+            c, info = D, st
+        lines.append(f"{B}{label(name):20}{X} {bar(p, c)} {p*100:3.0f}% {done/1e9:5.1f}/{tot} {info}")
+        if st == 'error':
+            lines.append(f"   {R}{it.get('errorMessage','')[:72]}{X}")
+    for z in (sorted(os.listdir(LIB)) if os.path.isdir(LIB) else []):
+        if z.endswith('.zim') and z not in rows:
+            ndone += 1
+            sz = os.path.getsize(os.path.join(LIB, z)) / 1e9
+            lines.append(f"{B}{label(z):20}{X} {bar(1, G)} 100% {sz:5.1f}/{sz:5.1f}G {G}ON SHELF{X}")
+    print('\n'.join(lines)); print()
+    if not up:
+        print(f"{R}{B}DOWNLOADER NOT RUNNING{X}  -> ~/monolith/kiwix/all-at-once.sh")
+    else:
+        e = hms(left / speed) if speed else '--'
+        print(f"{B}Done {ndone}   Going {busy}   Errors {errs}{X}")
+        print(f"{B}Speed {speed/1e6:.1f} MB/s   Left {left/1e9:.0f} GB   All done in {e}{X}")
+        if busy == 0 and errs == 0:
+            print(f"{G}{B}ALL DOWNLOADS DONE{X}")
+    print(f"Disk free {shutil.disk_usage('/home').free/1e9:.0f} GB")
+
+try:
+    if '-w' in sys.argv:
+        while True:
+            os.system('clear')
+            print(f"{B}KIWIX DOWNLOADS{X}  {time.strftime('%H:%M:%S')}  live, auto-retry, Ctrl+C quits\n")
+            show(True)
+            time.sleep(5)
+    else:
+        show(False)
+except KeyboardInterrupt:
+    pass

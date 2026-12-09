@@ -1,0 +1,14 @@
+[Unit]
+Description=MONOLITH repo backups: mirror every GitHub repo you own, refresh MONOLITH's read copies
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+Environment=HOME=@HOME@
+EnvironmentFile=/etc/monolith/monolith.conf
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=4h
+ExecStart=/usr/bin/python3 @PREFIX@/tools/monolith-repos.py run
+SuccessExitStatus=1

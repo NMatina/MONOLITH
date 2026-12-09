@@ -1,0 +1,5 @@
+# MONOLITH front door: http://monolith -> the dashboard. Listens on this machine only.
+http://monolith {
+    bind 127.0.0.1 127.0.1.1 ::1
+    reverse_proxy 127.0.0.1:8820
+}

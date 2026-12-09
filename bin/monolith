@@ -1,0 +1,27 @@
+#!/bin/sh
+# monolith: open and manage your local AI system.
+set -eu
+
+ROOT=$(dirname "$(dirname "$(readlink -f "$0")")")
+URL="http://monolith/"
+UNITS="monolith-brain monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor"
+
+case "${1:-open}" in
+    open)    xdg-open "$URL" >/dev/null 2>&1 & ;;
+    status)
+        for u in $UNITS; do printf '%-22s %s\n' "$u" "$(systemctl is-active "$u")"; done
+        printf '%-22s %s\n' "brain model" "$(curl -s -m 3 http://127.0.0.1:18080/v1/models | sed -n 's/.*"id":"\([^"]*\)".*/\1/p' | head -1)"
+        systemctl list-timers monolith-selfdev-night.timer --no-pager | sed -n 2p ;;
+    restart) sudo systemctl restart monolith-brain && echo "Restarting the brain. Give it a minute or two to load the model." ;;
+    stop)    sudo systemctl stop monolith-brain ;;
+    start)   sudo systemctl start monolith-brain ;;
+    logs)    journalctl -u "monolith-${2:-brain}" -f ;;
+    agent-token) python3 "$ROOT/agent/monolith-agent.py" token ;;
+    stop-improving) touch "${MONO_DATA:-$HOME/monolith}/state/selfdev/STOP" && echo "Self-improvement stopped (delete that STOP file, or press Run now in the dashboard, to allow it again)." ;;
+    version) cat "$ROOT/VERSION" ;;
+    help|-h|--help)
+        echo "usage: monolith [open|status|restart|stop|start|logs [part]|agent-token|stop-improving|version]"
+        echo "  (no argument) opens $URL in your browser"
+        echo "  logs parts: brain, dashboard, selfdev, agent, files, doctor" ;;
+    *) echo "monolith: unknown command '$1' (try: monolith help)" >&2; exit 1 ;;
+esac

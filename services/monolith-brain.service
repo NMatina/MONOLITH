@@ -1,0 +1,13 @@
+[Unit]
+Description=MONOLITH brain (local LLM server)
+After=network.target local-fs.target
+
+[Service]
+Type=simple
+User=@USER@
+ExecStart=@PREFIX@/bin/monolith-brain
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

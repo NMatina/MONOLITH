@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""
+MONOLITH Files Agent - the ONLY thing that changes files for MONOLITH.
+Runs as the desktop user (no admin rights), listens on 127.0.0.1 only, needs a secret key.
+MONOLITH's Open WebUI tool calls it only after you type APPROVE <code>.
+"""
+import fnmatch
+import hashlib
+import json
+import os
+import shutil
+import sys
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOME = os.environ.get("MONO_HOME") or os.path.expanduser("~")
+KEY_FILE = os.environ.get("MONO_FILES_KEY", "/etc/monolith-files/agent.key")
+PORT = int(os.environ.get("MONO_FILES_PORT", "8899"))
+LOG = os.path.join(HOME, "monolith-file-actions.log")
+TRASH = os.path.join(HOME, ".local", "share", "Trash")
+MAX_WRITE = 2 * 1024 * 1024
+
+LOCKED_NAMES = {
+    "snap", "kiwix", "models", "monolith-addons", "monolith-backups", "supabase-project", "supabase",
+    "master backup", "ollama backup", "timeshift", "node_modules", "__pycache__",
+}
+SECRET_DIRS = {"secrets", "keyrings", "google-chrome", "chromium", "bravesoftware"}
+SECRET_FILES = (
+    "*.env", "env", "*.pem", "*.key", "*.p12", "*.pfx", "*.kdbx", "*.keystore", "*.jks", "id_rsa*", "id_ed25519*",
+    "id_ecdsa*", "id_dsa*", "*.ppk", "credentials", "credentials.*", "*secret*", "*token*", "*password*", "*passwd*",
+    "monolith-file-actions.log",
+)
+PROTECTED_TOP = {"desktop", "documents", "downloads", "music", "pictures", "public", "templates", "videos"}
+
+
+class Refused(Exception):
+    pass
+
+
+def human(n):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def norm(path):
+    p = (path or "").strip()
+    if not p:
+        raise Refused("no path given")
+    if p.startswith("~"):
+        p = HOME + p[1:]
+    if not p.startswith("/"):
+        p = os.path.join(HOME, p)
+    p = os.path.normpath(p)
+    if p != HOME and not p.startswith(HOME + "/"):
+        raise Refused(f"{p} is outside {HOME}. MONOLITH may only change files in your home folder.")
+    if p == HOME:
+        raise Refused("the home folder itself can never be changed")
+    parts = os.path.relpath(p, HOME).split("/")
+    for part in parts:
+        low = part.lower()
+        if part.startswith("."):
+            raise Refused(f"'{part}' is hidden. Hidden files and folders are locked.")
+        if low in LOCKED_NAMES:
+            raise Refused(f"'{part}' is a locked folder (system, backups or downloads).")
+        if low in SECRET_DIRS:
+            raise Refused(f"'{part}' holds private data. Locked.")
+    name = parts[-1].lower()
+    if any(fnmatch.fnmatch(name, pat) for pat in SECRET_FILES):
+        raise Refused(f"'{parts[-1]}' looks like a secret or MONOLITH's own log. Locked.")
+    cur = HOME
+    for part in parts:
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            raise Refused(f"{cur} is a shortcut (symlink). Shortcuts are locked.")
+        if not os.path.exists(cur):
+            break
+    return p
+
+
+def is_protected_top(p):
+    rel = os.path.relpath(p, HOME)
+    return "/" not in rel and rel.lower() in PROTECTED_TOP
+
+
+def fingerprint(p):
+    if not os.path.lexists(p):
+        return {"type": "none"}
+    if os.path.isdir(p):
+        return {"type": "dir"}
+    st = os.stat(p)
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return {"type": "file", "size": st.st_size, "sha256": h.hexdigest()}
+
+
+def folder_stats(p, limit=200000):
+    files = size = 0
+    for root, dirs, fs in os.walk(p):
+        for f in fs:
+            files += 1
+            try:
+                size += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+            if files >= limit:
+                return files, size, True
+    return files, size, False
+
+
+def describe_item(p):
+    if os.path.isdir(p):
+        n, s, more = folder_stats(p)
+        return f"folder with {n}{'+' if more else ''} files, {human(s)}"
+    return f"file, {human(os.path.getsize(p))}"
+
+
+def to_trash(p, label=""):
+    files_dir, info_dir = os.path.join(TRASH, "files"), os.path.join(TRASH, "info")
+    os.makedirs(files_dir, exist_ok=True)
+    os.makedirs(info_dir, exist_ok=True)
+    base = os.path.basename(p) + (f" ({label})" if label else "")
+    name, i = base, 1
+    while os.path.lexists(os.path.join(files_dir, name)) or os.path.exists(os.path.join(info_dir, name + ".trashinfo")):
+        i += 1
+        name = f"{base}.{i}"
+    with open(os.path.join(info_dir, name + ".trashinfo"), "w") as f:
+        f.write("[Trash Info]\nPath=" + urllib.parse.quote(p) + "\nDeletionDate=" + time.strftime("%Y-%m-%dT%H:%M:%S") + "\n")
+    shutil.move(p, os.path.join(files_dir, name))
+    return name
+
+
+def copy_to_trash(p, label):
+    files_dir, info_dir = os.path.join(TRASH, "files"), os.path.join(TRASH, "info")
+    os.makedirs(files_dir, exist_ok=True)
+    os.makedirs(info_dir, exist_ok=True)
+    friendly = os.path.basename(p) + f" ({label} {time.strftime('%Y-%m-%d %H%M')})"
+    final, i = friendly, 1
+    while os.path.lexists(os.path.join(files_dir, final)) or os.path.exists(os.path.join(info_dir, final + ".trashinfo")):
+        i += 1
+        final = f"{friendly}.{i}"
+    with open(os.path.join(info_dir, final + ".trashinfo"), "w") as f:
+        f.write("[Trash Info]\nPath=" + urllib.parse.quote(p) + "\nDeletionDate=" + time.strftime("%Y-%m-%dT%H:%M:%S") + "\n")
+    shutil.copy2(p, os.path.join(files_dir, final))
+    return final
+
+
+def plan(op, a):
+    if op == "mkdir":
+        p = norm(a.get("path"))
+        if os.path.lexists(p):
+            raise Refused(f"{p} already exists")
+        return {"preview": f"CREATE FOLDER  {p}", "fp": {"p": fingerprint(p)}}
+    if op == "write":
+        p = norm(a.get("path"))
+        content = a.get("content", "")
+        data = content.encode("utf-8")
+        if len(data) > MAX_WRITE:
+            raise Refused(f"too big ({human(len(data))}); limit is {human(MAX_WRITE)}")
+        exists = os.path.lexists(p)
+        if exists and not a.get("overwrite"):
+            raise Refused(f"{p} already exists. To replace it, propose again with replace_existing=true.")
+        if exists and not os.path.isfile(p):
+            raise Refused(f"{p} is a folder, not a file")
+        lines = content.splitlines()
+        sample = "\n".join("    " + l for l in lines[:15]) + (f"\n    ... ({len(lines) - 15} more lines)" if len(lines) > 15 else "")
+        verb = "REPLACE FILE (old version goes to the Trash)" if exists else "CREATE FILE"
+        return {"preview": f"{verb}  {p}\n  {human(len(data))}, {len(lines)} lines:\n{sample}", "fp": {"p": fingerprint(p)}}
+    if op == "edit":
+        p = norm(a.get("path"))
+        if not os.path.isfile(p):
+            raise Refused(f"{p} is not an existing file")
+        if os.path.getsize(p) > MAX_WRITE:
+            raise Refused("file too big to edit here")
+        try:
+            text = open(p, encoding="utf-8").read()
+        except UnicodeDecodeError:
+            raise Refused("not a text file")
+        find, repl = a.get("find", ""), a.get("replace", "")
+        if not find:
+            raise Refused("find_text is empty")
+        n = text.count(find)
+        if n != 1:
+            raise Refused(f"find_text appears {n} times; it must appear exactly once. Include more surrounding text.")
+        before = "\n".join("  - " + l for l in find.splitlines()) or "  - (empty)"
+        after = "\n".join("  + " + l for l in repl.splitlines()) or "  + (nothing - text removed)"
+        return {"preview": f"EDIT FILE  {p}  (old version goes to the Trash)\n{before}\n{after}", "fp": {"p": fingerprint(p)}}
+    if op == "move":
+        src, dst = norm(a.get("source")), norm(a.get("destination"))
+        if not os.path.lexists(src):
+            raise Refused(f"{src} does not exist")
+        if is_protected_top(src):
+            raise Refused(f"{src} is a main home folder; it can never be moved (its contents can)")
+        if os.path.isdir(dst):
+            dst = os.path.join(dst, os.path.basename(src))
+            norm(dst)
+        if os.path.lexists(dst):
+            raise Refused(f"{dst} already exists; nothing will be overwritten")
+        if not os.path.isdir(os.path.dirname(dst)):
+            raise Refused(f"the folder {os.path.dirname(dst)} does not exist (create it first)")
+        if os.path.isdir(src) and (dst + "/").startswith(src + "/"):
+            raise Refused("cannot move a folder inside itself")
+        verb = "RENAME" if os.path.dirname(src) == os.path.dirname(dst) else "MOVE"
+        return {"preview": f"{verb}  {src}\n   ->  {dst}\n  ({describe_item(src)})", "fp": {"src": fingerprint(src), "dst": dst}}
+    if op == "delete":
+        p = norm(a.get("path"))
+        if not os.path.lexists(p):
+            raise Refused(f"{p} does not exist")
+        if is_protected_top(p):
+            raise Refused(f"{p} is a main home folder; it can never be deleted (its contents can)")
+        return {"preview": f"DELETE (to the Trash, restorable)  {p}\n  ({describe_item(p)})", "fp": {"p": fingerprint(p)}}
+    raise Refused(f"unknown operation {op}")
+
+
+def run(op, a, fp):
+    pl = plan(op, a)
+    if op == "move":
+        if pl["fp"]["src"] != fp.get("src") or pl["fp"]["dst"] != fp.get("dst"):
+            raise Refused("the source or destination changed since you approved; nothing done. Propose again.")
+    elif pl["fp"] != fp:
+        raise Refused("the file or folder changed since you approved; nothing done. Propose again.")
+    if op == "mkdir":
+        p = norm(a["path"])
+        os.makedirs(p)
+        return f"Created folder {p}"
+    if op == "write":
+        p = norm(a["path"])
+        old = copy_to_trash(p, "before replace") if os.path.exists(p) else None
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".monolith-tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(a.get("content", ""))
+        os.replace(tmp, p)
+        return f"Wrote {p}" + (f" (old version in Trash as '{old}')" if old else "")
+    if op == "edit":
+        p = norm(a["path"])
+        text = open(p, encoding="utf-8").read()
+        old = copy_to_trash(p, "before edit")
+        tmp = p + ".monolith-tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text.replace(a["find"], a.get("replace", ""), 1))
+        shutil.copymode(p, tmp)
+        os.replace(tmp, p)
+        return f"Edited {p} (old version in Trash as '{old}')"
+    if op == "move":
+        src, dst = norm(a["source"]), fp["dst"]
+        shutil.move(src, dst)
+        return f"Moved {src} -> {dst}"
+    if op == "delete":
+        p = norm(a["path"])
+        name = to_trash(p)
+        return f"Moved {p} to the Trash as '{name}' (restore it from the Files app > Trash)"
+    raise Refused(f"unknown operation {op}")
+
+
+def load_key():
+    with open(KEY_FILE) as f:
+        return f.read().strip()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def _send(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/health":
+            return self._send(200, {"ok": True, "home": HOME})
+        self._send(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self):
+        if self.headers.get("X-Key", "") != load_key():
+            return self._send(403, {"ok": False, "error": "wrong key"})
+        try:
+            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+            op, args = req.get("op", ""), req.get("args") or {}
+            if self.path == "/plan":
+                return self._send(200, {"ok": True, **plan(op, args)})
+            if self.path == "/run":
+                result = run(op, args, req.get("fp") or {})
+                with open(LOG, "a") as f:
+                    f.write(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "code": req.get("code"), "op": op,
+                                        "args": {k: (v if k != "content" else f"<{len(v)} chars>") for k, v in args.items()},
+                                        "result": result}) + "\n")
+                return self._send(200, {"ok": True, "result": result})
+            self._send(404, {"ok": False, "error": "not found"})
+        except Refused as e:
+            self._send(200, {"ok": False, "error": str(e)})
+        except Exception as e:
+            self._send(200, {"ok": False, "error": f"{type(e).__name__}: {e}"})
+
+
+if __name__ == "__main__":
+    if os.geteuid() == 0:
+        sys.exit("Refusing to run as root. Run as your normal user.")
+    load_key()
+    print(f"MONOLITH Files Agent on 127.0.0.1:{PORT}, home {HOME}", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

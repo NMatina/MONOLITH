@@ -1,0 +1,14 @@
+[Unit]
+Description=MONOLITH dashboard (localhost:8820)
+After=network.target
+
+[Service]
+EnvironmentFile=/etc/monolith/monolith.conf
+ExecStart=/usr/bin/python3 -I @PREFIX@/dashboard/monolith-dashboard.py
+Restart=always
+Nice=10
+# downloads started by the dashboard keep running when the dashboard restarts
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,44 @@
+#!/bin/sh
+# monolith-brain: starts the local LLM server that powers MONOLITH.
+# Base settings:   ~/.config/monolith/monolith.env (created by install.sh)
+# Model profiles:  ~/.config/monolith/models/<name>.env, each overriding the model and its flags.
+# The night run switches profiles by writing the name into ~/.config/monolith/active-profile.
+set -eu
+
+DIR="${MONOLITH_CONFIG_DIR:-$HOME/.config/monolith}"
+CONFIG="${MONOLITH_CONFIG:-$DIR/monolith.env}"
+if [ ! -f "$CONFIG" ]; then
+    echo "monolith-brain: missing config $CONFIG (run install.sh first)" >&2
+    exit 1
+fi
+# shellcheck source=config/monolith.env.example
+. "$CONFIG"
+
+if [ -f "$DIR/active-profile" ]; then
+    PROFILE=$(tr -cd 'A-Za-z0-9._-' < "$DIR/active-profile")
+    if [ -n "$PROFILE" ] && [ -f "$DIR/models/$PROFILE.env" ]; then
+        echo "monolith-brain: using profile $PROFILE"
+        # shellcheck disable=SC1090
+        . "$DIR/models/$PROFILE.env"
+    fi
+fi
+
+# A folder means "the model in this folder": use the first part of a split model, or the only .gguf
+if [ -d "$MONOLITH_MODEL" ]; then
+    FIRST=$(find "$MONOLITH_MODEL" -maxdepth 1 -name '*-00001-of-*.gguf' | sort | head -1)
+    [ -n "$FIRST" ] || FIRST=$(find "$MONOLITH_MODEL" -maxdepth 1 -name '*.gguf' ! -name 'mmproj*' | sort | head -1)
+    [ -n "$FIRST" ] || { echo "monolith-brain: no .gguf model in $MONOLITH_MODEL" >&2; exit 1; }
+    MONOLITH_MODEL="$FIRST"
+fi
+
+# Extra args are intentionally unquoted so they split into separate flags.
+# shellcheck disable=SC2086
+exec "$MONOLITH_ENGINE" \
+    -m "$MONOLITH_MODEL" \
+    --alias "$MONOLITH_ALIAS" \
+    -c "$MONOLITH_CTX" \
+    -t "$MONOLITH_THREADS" \
+    --jinja \
+    --host 127.0.0.1 \
+    --port "$MONOLITH_PORT" \
+    ${MONOLITH_EXTRA_ARGS:-}

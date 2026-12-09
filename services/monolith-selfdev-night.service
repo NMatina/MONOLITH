@@ -1,0 +1,12 @@
+[Unit]
+Description=MONOLITH nightly self-improvement (only runs if switched on in the dashboard)
+After=network-online.target monolith-selfdev.service
+
+[Service]
+Type=oneshot
+User=@USER@
+Environment=HOME=@HOME@
+EnvironmentFile=/etc/monolith/monolith.conf
+Nice=10
+TimeoutStartSec=6h
+ExecStart=/usr/bin/python3 @PREFIX@/selfdev/monolith-selfdev.py night

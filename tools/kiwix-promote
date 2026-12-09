@@ -1,0 +1,8 @@
+#!/bin/bash
+[ -r /etc/monolith/monolith.conf ] && . /etc/monolith/monolith.conf; MONO_DATA=${MONO_DATA:-$HOME/monolith}
+D=$MONO_DATA/kiwix; moved=0
+sudo -u "${MONO_USER:-$SUDO_USER}" /usr/local/bin/kiwix-progress >/dev/null 2>&1
+for f in "$D"/*.zim; do [ -f "$f" ] || continue; n=$(basename "$f")
+  t=$(awk -v n="$n" '$1==n{print $2}' "$D/.sizes"); h=$(stat -c %s "$f")
+  if [ -n "$t" ] && [ "$h" = "$t" ]; then mv "$f" "$D/library/" && moved=1 && echo "shelved $n"; fi; done
+[ $moved = 1 ] && docker restart monolith-kiwix-kiwix-1 >/dev/null 2>&1; exit 0

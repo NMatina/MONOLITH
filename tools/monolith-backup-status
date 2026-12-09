@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+# Writes a read-only backup summary for MONOLITH. Run by root's cron every 15 minutes.
+import glob, json, os, shutil, subprocess, time
+import os as _os
+def _mono_data():
+    try:
+        for line in open("/etc/monolith/monolith.conf"):
+            k, _, v = line.strip().partition("=")
+            if k == "MONO_DATA":
+                return v.strip().strip('"')
+    except OSError:
+        pass
+    return _os.path.expanduser("~/monolith")
+MONO_DATA = _os.environ.get("MONO_DATA") or _mono_data()
+
+OUT = MONO_DATA + "/backups/backup-status.json"
+MNT = "/mnt/BACKUP"
+now = time.time()
+s = {"generated_at": int(now), "drive_mounted": os.path.ismount(MNT), "drive": None,
+     "timeshift_running": False, "snapshots": [], "schedule": {}, "brain_dumps": {}}
+if s["drive_mounted"]:
+    du = shutil.disk_usage(MNT)
+    s["drive"] = {"total_gb": round(du.total / 1e9, 1), "used_gb": round(du.used / 1e9, 1), "free_gb": round(du.free / 1e9, 1)}
+    for info in sorted(glob.glob(f"{MNT}/timeshift/snapshots/*/info.json")):
+        try:
+            d = json.load(open(info)); name = os.path.basename(os.path.dirname(info)); created = d.get("created")
+            try: created = int(created)
+            except Exception: created = int(os.path.getmtime(info))
+            s["snapshots"].append({"name": name, "created": created, "tags": d.get("tags", ""), "comment": d.get("comments", "")})
+        except Exception as e:
+            s["snapshots"].append({"name": info, "error": str(e)[:120]})
+try:
+    s["timeshift_running"] = subprocess.run(["pgrep", "-f", "timeshift.*(--create|--check|rsync)|rsync .*timeshift"], capture_output=True).returncode == 0
+except Exception: pass
+try:
+    c = json.load(open("/etc/timeshift/timeshift.json"))
+    for k in ("monthly", "weekly", "daily", "hourly", "boot"):
+        if str(c.get(f"schedule_{k}", "false")).lower() == "true": s["schedule"][k] = int(c.get(f"count_{k}", 0))
+    s["exclude"] = c.get("exclude", [])
+except Exception as e: s["schedule_error"] = str(e)[:120]
+dumps = sorted(glob.glob(MONO_DATA + "/backups/brain-*.dump"), key=os.path.getmtime)
+if dumps:
+    last = dumps[-1]
+    s["brain_dumps"] = {"count": len(dumps), "latest": os.path.basename(last), "latest_at": int(os.path.getmtime(last)), "latest_mb": round(os.path.getsize(last) / 1e6, 1)}
+os.makedirs(os.path.dirname(OUT), exist_ok=True)
+tmp = OUT + ".tmp"; json.dump(s, open(tmp, "w"), indent=1); os.chmod(tmp, 0o644); os.replace(tmp, OUT)

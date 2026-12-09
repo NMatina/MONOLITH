@@ -1,0 +1,14 @@
+[Unit]
+Description=Hey MONOLITH voice assistant (wake word, commands, spoken answers)
+After=pipewire.service pipewire-pulse.service pulseaudio.service
+
+[Service]
+EnvironmentFile=/etc/monolith/monolith.conf
+ExecStart=@DATA@/apps/voice/venv/bin/python -I @DATA@/apps/voice/hey-monolith.py --run
+Restart=always
+RestartSec=5
+Nice=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

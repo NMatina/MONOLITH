@@ -1,0 +1,12 @@
+#!/bin/bash
+# shellcheck disable=SC2024  # the log is meant to be written by the calling user
+[ -r /etc/monolith/monolith.conf ] && . /etc/monolith/monolith.conf; MONO_DATA=${MONO_DATA:-$HOME/monolith}
+D=$MONO_DATA/kiwix; cd "$D" || exit 1
+get(){ IFS=, read -ra o <<< "$1"; n0=$(basename "${o[0]}"); grep -qx "${o[0]}" downloading.txt || echo "${o[0]}" >> downloading.txt
+  for p in "${o[@]}"; do f=$(basename "$p"); [ -f "library/$f" ] && { echo "HAVE $f"; return; }
+    sudo -u "${MONO_USER:-$SUDO_USER}" aria2c -c --check-integrity=true -x 8 -s 8 --file-allocation=none --console-log-level=warn \
+      --follow-metalink=mem "https://download.kiwix.org/zim/$p.meta4" > "download-${f%.zim}.log" 2>&1
+    if zimcheck -C "$f" >/dev/null 2>&1; then mv "$f" library/ && echo "SHELVED $f"; sed -i "/BROKEN $f/d" shelve.log; return; fi
+    echo "BAD $f"; rm -f "$f" "$f".*; done; echo "GAVE UP $n0"; }
+for a in "$@"; do get "$a" & sleep 1; done; wait
+docker restart monolith-kiwix-kiwix-1 >/dev/null; echo ALL_DONE

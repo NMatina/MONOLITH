@@ -1,0 +1,14 @@
+[Unit]
+Description=MONOLITH self-improvement service (127.0.0.1:8831)
+After=network-online.target monolith-brain.service
+
+[Service]
+User=@USER@
+Environment=HOME=@HOME@
+EnvironmentFile=/etc/monolith/monolith.conf
+ExecStart=/usr/bin/python3 @PREFIX@/selfdev/monolith-selfdev.py serve
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

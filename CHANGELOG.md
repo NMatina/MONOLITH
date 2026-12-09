@@ -1,0 +1,20 @@
+# Changelog
+
+## 2.0 (2026-12-09)
+
+First public release. Everything that used to be called Ornith is now MONOLITH.
+
+- **One repo, one installer.** Dashboard, self-improvement, agent tools, helper tools, voice and services all live here; `./install.sh` sets up everything and upgrades an existing Ornith setup in place (with a full backup first).
+- **The brain replaces Ollama.** Self-improvement and voice talk to any OpenAI-compatible server (llama.cpp's `llama-server` by default).
+- **Nightly self-improvement, switched on in the dashboard.** Waits for idle, loads the most capable model profile that fits, runs its cycles, and restores the daytime model before morning.
+- **Approval gate.** Changes and commands that touch security or money wait for Approve / Reject in Settings > MONOLITH.
+- **Agent tools.** Web search, web pages, terminal and files for the chat, as an OpenAPI tool server.
+- **Model profiles** in `~/.config/monolith/models`, pointing at a model file or its folder.
+- **Chat is the first tab** of the dashboard.
+- Paths, ports and names come from `/etc/monolith/monolith.conf` instead of being hardcoded.
+- Speed defaults for small GPUs: prompt reading on the GPU (7 to 105 tok/s on an RTX 3050), MTP drafting, prompt reuse.
+- Tests and CI for the self-improvement loop, the approval gate and the agent.
+
+## 0.1 (2026-12-08)
+
+- `monolith-brain` service, `monolith` command, `http://monolith` front door.

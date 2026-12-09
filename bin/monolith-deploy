@@ -1,0 +1,42 @@
+#!/bin/bash
+# monolith-deploy: put the dashboard from the self-improvement repo (branch main) live, safely.
+# Installed root-owned in /usr/local/sbin, so MONOLITH cannot edit it. MONOLITH calls it with
+#   sudo -n /usr/local/sbin/monolith-deploy
+# It backs up the live file, swaps in the new one, health-checks it, and rolls back if it breaks.
+set -u
+. /etc/monolith/monolith.conf || { echo "REFUSED: /etc/monolith/monolith.conf is missing (run install.sh)"; exit 3; }
+REPO="$MONO_DATA/repo"
+SRC="$REPO/dashboard/monolith-dashboard.py"
+LIVE=/opt/monolith/dashboard/monolith-dashboard.py
+UNIT=monolith-dashboard
+G() { sudo -u "$MONO_USER" git -C "$REPO" "$@"; }
+
+[ "$(G rev-parse --abbrev-ref HEAD)" = main ] || { echo "REFUSED: repo is not on main"; exit 3; }
+[ -z "$(G status --porcelain)" ] || { echo "REFUSED: repo has uncommitted changes"; exit 3; }
+python3 -I -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$SRC" 2>&1 || { echo "REFUSED: new dashboard does not compile"; exit 2; }
+if cmp -s "$SRC" "$LIVE"; then echo "NOTHING TO DO: live already matches main ($(G log --oneline -1))"; exit 0; fi
+
+TS=$(date +%Y%m%d-%H%M%S)
+BAK=/opt/monolith/dashboard/backups
+mkdir -p "$BAK"
+cp -p "$LIVE" "$BAK/monolith-dashboard.py.$TS"
+install -m 755 "$SRC" "$LIVE"
+systemctl restart "$UNIT"
+for _ in $(seq 1 30); do
+  sleep 2
+  if systemctl is-active -q "$UNIT"; then
+    P=$(cat /run/monolith-dashboard.port 2>/dev/null || echo 8820)
+    if curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$P/" | grep -q 200; then
+      echo "DEPLOY OK $(G log --oneline -1) on port $P (backup: $BAK/monolith-dashboard.py.$TS)"
+      ls -1t "$BAK"/monolith-dashboard.py.* 2>/dev/null | tail -n +31 | xargs -r rm -f   # keep the last 30
+      exit 0
+    fi
+  fi
+done
+echo "HEALTH CHECK FAILED - rolling back to $BAK/monolith-dashboard.py.$TS"
+journalctl -u "$UNIT" -n 15 --no-pager 2>/dev/null | tail -15
+cp -p "$BAK/monolith-dashboard.py.$TS" "$LIVE"
+systemctl restart "$UNIT"
+sleep 4
+systemctl is-active -q "$UNIT" && echo "ROLLED BACK: the old dashboard is running again" || echo "ROLLBACK STARTED but the service is not active - check: journalctl -u $UNIT"
+exit 4

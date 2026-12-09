@@ -28,6 +28,7 @@ command -v systemctl >/dev/null || { echo "MONOLITH needs a Linux system with sy
 sudo -v
 
 say "MONOLITH $VERSION for $ME"
+timeout 20 systemctl list-units --no-pager >/dev/null 2>&1 || { echo "systemd is not answering (something is stuck). Reboot, then run ./install.sh again."; exit 1; }
 
 # ---------------------------------------------------------------- 1. upgrade from Ornith
 LEGACY=0
@@ -51,12 +52,16 @@ if [ "$LEGACY" = 1 ]; then
     ok "backup: $BK ($(du -sh "$BK" | cut -f1))"
 
     say "Stopping the old services"
+    # never wait on a slow service: ask it to stop, give it a moment, then end its processes
     for u in ornith-selfdev-loop.timer ornith-repos.timer ornith-selfdev ornith-files ornith-doctor monolith-dl-web monolith-brain; do
-        sudo systemctl disable --now "$u" 2>/dev/null && ok "stopped $u" || true
+        sudo timeout 20 systemctl disable --now --no-block "$u" >/dev/null 2>&1 && ok "stopping $u" || true
     done
     for u in hey-ornith monolith-bootcheck; do
-        systemctl --user disable --now "$u" 2>/dev/null && ok "stopped $u (user)" || true
+        timeout 20 systemctl --user disable --now --no-block "$u" >/dev/null 2>&1 && ok "stopping $u (user)" || true
     done
+    sleep 3
+    sudo pkill -f 'ornith-selfdev|ornith-files-agent|ornith-doctor|hey-ornith|/opt/monolith-dashboard/|monolith-repos|llama-server' 2>/dev/null || true
+    ok "old services stopped"
     sudo rm -f /etc/systemd/system/ornith-*.service /etc/systemd/system/ornith-*.timer /etc/systemd/system/monolith-dl-web.service
     rm -f "$HOME/.config/systemd/user/hey-ornith.service" "$HOME/.config/autostart/ornith.desktop"
     sudo rm -f /usr/local/sbin/ornith-deploy /usr/local/bin/ornith-files-agent /etc/sudoers.d/ornith-deploy

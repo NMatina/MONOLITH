@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.5 (2026-12-10)
+
+- **Neural core boot screen.** While the brain loads its model, the chat tab shows a live 3D brain of light particles assembling itself, firing synapses, a neon HUD with the real model, size, GPU and context, a log, and a progress bar that learns how long your brain takes to load. A NEURAL CORE chip in the top bar shows progress from any tab. It flashes LINK ESTABLISHED and opens the chat when the brain is ready.
+
 ## 2.4 (2026-12-10)
 
 - DSH no longer fails with "Loading model" right after the brain restarts: the relay holds the message until the brain is ready (up to 5 minutes).

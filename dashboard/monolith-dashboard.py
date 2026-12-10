@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 2.4 · 2026-12-10"
-RELEASE = "2.4"
+VERSION = "MONOLITH 2.5 · 2026-12-10"
+RELEASE = "2.5"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -72,6 +72,96 @@ def harness_url():
         return open(os.path.join(DATA, "state", "harness", "url"), encoding="utf-8").read().strip()
     except OSError:
         return ""
+
+
+BRAIN = {"state": None, "info": None, "info_at": 0}
+
+
+def _brain_env():
+    """The brain's settings: ~/.config/monolith/monolith.env, then the active model profile on top."""
+    cfg = os.path.join(HOME, ".config", "monolith")
+    env = {}
+    paths = [os.path.join(cfg, "monolith.env")]
+    try:
+        prof = open(os.path.join(cfg, "active-profile"), encoding="utf-8").read().strip()
+        if prof:
+            paths.append(os.path.join(cfg, "models", prof if prof.endswith(".env") else prof + ".env"))
+    except OSError:
+        pass
+    for path in paths:
+        try:
+            for line in open(path, encoding="utf-8"):
+                m = re.match(r'\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)=(.*)$', line)
+                if m:
+                    env[m.group(1)] = m.group(2).strip().strip('"').strip("'")
+        except OSError:
+            pass
+    return env
+
+
+def brain_info():
+    if BRAIN["info"] and time.time() - BRAIN["info_at"] < 60:
+        return BRAIN["info"]
+    env = _brain_env()
+    model = env.get("MONOLITH_MODEL", "").replace("$HOME", HOME)
+    size = 0
+    try:
+        files = sorted(glob.glob(os.path.join(model, "**", "*.gguf"), recursive=True)) if os.path.isdir(model) else [model]
+        if files and re.search(r"-0+1-of-\d+\.gguf$", files[0]):
+            files = glob.glob(re.sub(r"-0+1-of-(\d+)\.gguf$", r"-*-of-\1.gguf", files[0]))
+        size = sum(os.path.getsize(f) for f in files if os.path.exists(f))
+    except OSError:
+        pass
+    gpu = ""
+    try:
+        gpu = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"], capture_output=True,
+                             text=True, timeout=5).stdout.strip().replace("\n", " + ")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    extra = env.get("MONOLITH_EXTRA_ARGS", "")
+    BRAIN["info"] = {"model": os.path.basename(model.rstrip("/")) or "?", "alias": env.get("MONOLITH_ALIAS", "brain"),
+                     "ctx": env.get("MONOLITH_CTX", "?"), "size_gb": round(size / 1e9, 1), "gpu": gpu,
+                     "experts_in_ram": "--n-cpu-moe" in extra or "-ot" in extra, "mtp": "draft-mtp" in extra}
+    BRAIN["info_at"] = time.time()
+    return BRAIN["info"]
+
+
+def brain_state():
+    base = (os.environ.get("MONOLITH_BRAIN_URL") or "http://127.0.0.1:18080").rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    try:
+        with urllib.request.urlopen(base + "/health", timeout=1.5) as r:
+            state = "ok" if r.status == 200 else "loading"
+    except urllib.error.HTTPError as e:
+        state = "loading" if e.code == 503 else "down"
+    except (OSError, ValueError):
+        state = "down"
+    elapsed = None
+    try:
+        mono = int(subprocess.run(["systemctl", "show", "-p", "ExecMainStartTimestampMonotonic", "--value", "monolith-brain"],
+                                  capture_output=True, text=True, timeout=5).stdout.strip() or 0)
+        if mono:
+            elapsed = float(open("/proc/uptime").read().split()[0]) - mono / 1e6
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    hist_path = os.path.join(DATA, "state", "brain-loads.json")
+    try:
+        hist = json.load(open(hist_path))
+    except (OSError, ValueError):
+        hist = []
+    if BRAIN["state"] in ("loading", "down") and state == "ok" and elapsed and 5 < elapsed < 1800:
+        hist = (hist + [round(elapsed, 1)])[-6:]  # learn how long a load takes on this machine
+        try:
+            with open(hist_path + ".tmp", "w") as f:
+                json.dump(hist, f)
+            os.replace(hist_path + ".tmp", hist_path)
+        except OSError:
+            pass
+    BRAIN["state"] = state
+    expect = round(sum(hist) / len(hist), 1) if hist else 90
+    return {"state": state, "elapsed": round(elapsed, 1) if elapsed is not None else None, "expect": expect,
+            "learned": bool(hist), **brain_info()}
 
 
 UPDATER = "/usr/local/sbin/monolith-update"
@@ -1595,6 +1685,37 @@ body>.mini,#mini{position:fixed!important;left:0;top:0;right:auto!important;bott
 .freq div{border-radius:calc(5px*var(--rk,1));padding:.35em .2em;text-align:center;font-size:.78em;color:#fff;text-shadow:0 0 4px #000;transition:background .8s}
 .kv{display:grid;grid-template-columns:1fr auto;gap:.15em .8em;font-size:.9em}.kv b{color:#e6edf3;text-align:right}
 .ok{color:#3fb950}.warnc{color:#d29922}
+#pane-ai{position:relative}
+#nboot{position:absolute;inset:0;z-index:30;display:none;overflow:hidden;background:#05060a;font-family:ui-monospace,Menlo,Consolas,monospace;color:#e8e6d9;--y:#f3e600;--c:#00f0ff;--m:#ff2a6d}
+#nboot.on{display:block;animation:nbin .5s ease-out}#nboot.out{animation:nbout 1.1s ease-in forwards}#nboot.down{--y:#ff2a6d}
+@keyframes nbin{from{opacity:0;filter:brightness(3) saturate(0)}to{opacity:1}}@keyframes nbout{0%{opacity:1}30%{opacity:1;filter:brightness(2.2)}100%{opacity:0;filter:brightness(1) blur(6px)}}
+#nb-c{position:absolute;inset:0;width:100%;height:100%}
+.nb-scan{position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(255,255,255,.035) 0 1px,transparent 1px 3px);mix-blend-mode:overlay;animation:nbscan 7s linear infinite}
+@keyframes nbscan{from{background-position:0 0}to{background-position:0 300px}}
+.nb-vig{position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,transparent 45%,rgba(0,0,0,.85))}
+.nb-hud{position:absolute;inset:18px;pointer-events:none}
+.nb-cn{position:absolute;width:34px;height:34px;border:2px solid var(--y);filter:drop-shadow(0 0 6px var(--y))}.nb-cn.tl{left:0;top:0;border-right:0;border-bottom:0}.nb-cn.tr{right:0;top:0;border-left:0;border-bottom:0}.nb-cn.bl{left:0;bottom:0;border-right:0;border-top:0}.nb-cn.br{right:0;bottom:0;border-left:0;border-top:0}
+.nb-top{position:absolute;left:50px;right:50px;top:6px;display:flex;align-items:center;gap:1.2em;justify-content:space-between}
+.nb-tag{font-size:12px;letter-spacing:.3em;color:var(--y);border:1px solid var(--y);padding:2px 8px;clip-path:polygon(0 0,100% 0,100% 70%,92% 100%,0 100%)}
+.nb-title{font-size:clamp(16px,2.2vw,30px);font-weight:900;letter-spacing:.32em;color:var(--y);text-shadow:0 0 12px var(--y);position:relative;transform:skewX(-8deg)}
+.nb-title.gl::before,.nb-title.gl::after{content:attr(data-t);position:absolute;left:0;top:0;width:100%}
+.nb-title.gl::before{color:var(--c);transform:translate(-3px,1px);clip-path:inset(10% 0 55% 0);text-shadow:none}.nb-title.gl::after{color:var(--m);transform:translate(3px,-1px);clip-path:inset(60% 0 5% 0);text-shadow:none}
+.nb-h{font-size:11px;letter-spacing:.25em;color:var(--y);margin-bottom:8px;opacity:.9}
+.nb-left,.nb-right{position:absolute;top:70px;width:min(330px,26vw);font-size:12px;line-height:1.75;background:linear-gradient(90deg,rgba(243,230,0,.06),transparent);border-left:2px solid var(--y);padding:10px 12px}
+.nb-left{left:6px}.nb-right{right:6px;border-left:0;border-right:2px solid var(--c);background:linear-gradient(270deg,rgba(0,240,255,.06),transparent);text-align:right}
+.nb-left b{color:var(--c);font-weight:normal}.nb-right div{color:#9aa4b2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nb-right div.new{color:var(--c);text-shadow:0 0 8px var(--c)}
+.nb-bot{position:absolute;left:50px;right:50px;bottom:8px;display:flex;align-items:flex-end;gap:22px;pointer-events:auto}
+.nb-pct{font-size:clamp(48px,7vw,96px);font-weight:900;line-height:.85;color:var(--y);text-shadow:0 0 18px var(--y),0 0 40px rgba(243,230,0,.35);transform:skewX(-10deg);min-width:2.2em;font-variant-numeric:tabular-nums}.nb-pct small{font-size:.35em;margin-left:4px}
+.nb-barw{flex:1;padding-bottom:6px}.nb-lab{display:flex;justify-content:space-between;font-size:12px;letter-spacing:.22em;color:var(--c);margin-bottom:6px}
+.nb-bar{position:relative;height:14px;border:1px solid var(--y);clip-path:polygon(0 0,100% 0,100% 100%,12px 100%,0 calc(100% - 12px));background:rgba(243,230,0,.06)}
+.nb-bar i{position:absolute;left:0;top:0;bottom:0;width:0;background:repeating-linear-gradient(-45deg,var(--y) 0 8px,#c9bd00 8px 14px);box-shadow:0 0 14px var(--y);transition:width .6s ease-out}
+.nb-bar b{position:absolute;top:-4px;bottom:-4px;width:3px;background:#fff;box-shadow:0 0 10px #fff,0 0 20px var(--c);left:0;transition:left .6s ease-out}
+.nb-seg{display:flex;gap:3px;margin-top:6px}.nb-seg i{flex:1;height:4px;background:rgba(0,240,255,.15)}.nb-seg i.on{background:var(--c);box-shadow:0 0 6px var(--c)}
+.nb-hide{all:unset;cursor:pointer;font-size:12px;letter-spacing:.2em;color:var(--y);border:1px solid var(--y);padding:6px 12px;margin-bottom:6px}.nb-hide:hover{background:var(--y);color:#000}
+#nb-done{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) skewX(-8deg);font-size:clamp(28px,5vw,64px);font-weight:900;letter-spacing:.3em;color:var(--c);text-shadow:0 0 20px var(--c),0 0 60px var(--c);opacity:0;white-space:nowrap}
+#nboot.out #nb-done{animation:nbdone 1.1s ease-out}@keyframes nbdone{0%{opacity:0;letter-spacing:1em}25%{opacity:1;letter-spacing:.3em}100%{opacity:0}}
+#nb-chip{display:none;margin-left:.6em;cursor:pointer;font-family:ui-monospace,monospace;font-size:11px;letter-spacing:.18em;color:#f3e600;border:1px solid #f3e600;padding:2px 8px;box-shadow:0 0 8px rgba(243,230,0,.4);animation:nbchip 1.2s ease-in-out infinite;white-space:nowrap}
+#nb-chip.on{display:inline-block}#nb-chip b{color:#00f0ff}@keyframes nbchip{50%{box-shadow:0 0 16px rgba(243,230,0,.8)}}
 .upbox{display:flex;gap:.7em;align-items:center;flex-wrap:wrap;margin:.6em 0 1em;padding:.7em .9em;border:1px solid #1f6feb;border-radius:8px;background:rgba(31,111,235,.08)}.upbox b{color:#58d6ff;letter-spacing:.12em}.upbox button{background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:.35em .9em;cursor:pointer}.upbox .upgo{background:#238636;border-color:#2ea043;font-weight:bold}.upbox ul{margin:.3em 0 0;padding-left:1.2em}
 .relb.upd{box-shadow:0 0 0 2px #3fb950,0 0 10px #3fb950}.relb.upd::after{content:" ⬆";color:#3fb950}
 .hchat{display:flex;gap:.7em;align-items:center;flex-wrap:wrap;padding:.6em .8em;border:1px solid #1f6feb;border-radius:8px;background:rgba(31,111,235,.08)}.hchat b{color:#58d6ff;letter-spacing:.12em}.hchat button{background:#161b22;border:1px solid #30363d;color:#8b949e;border-radius:6px;padding:.4em 1em;cursor:pointer;font-weight:bold}.hchat button.act{color:#fff;border-color:#3fb950;background:rgba(63,185,80,.18);box-shadow:0 0 10px rgba(63,185,80,.3)}
@@ -1823,7 +1944,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 2.4">2.4</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 2.5">2.5</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -1965,7 +2086,14 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=libsec id=ls-gen><div class=lgtop><b id=lg-h></b><span id=lg-n></span><input id=lg-q placeholder="filter…" oninput="lgRender()" autocomplete=off spellcheck=false><button onclick="document.getElementById('lg-up').click()">＋ Add files</button><input type=file id=lg-up multiple hidden onchange="lgSend(this.files);this.value=''"></div>
 <div id=lg-list ondragover="event.preventDefault()" ondrop="event.preventDefault();lgSend(event.dataTransfer.files)"></div>
 <div id=lg-view><div class=lgvbar><button onclick="lgClose()">‹ Back to the shelf</button><b id=lg-vt></b><a id=lg-vo target=_blank>open in its own tab ↗</a></div><div id=lg-vbody></div></div></div></div>
-<div class=pane id=pane-ai><div class=svcdown id=sd-ai><div><div class=sdi>🤖</div><b>The chat is not answering yet</b><p>The chat app you picked in the Harness tab (DeepSeek Harness or Open WebUI) is stopped or still starting. Right after switching, give it about 30 seconds; this page loads by itself as soon as it answers.</p><button onclick="tab('harness')">🛠 Harness tab</button> <button onclick="svcRetry('ai')">↻ Try again</button></div></div><iframe id=f-ai data-src="http://localhost:8080" allow="clipboard-read; clipboard-write; microphone; camera"></iframe></div>
+<div class=pane id=pane-ai><div id=nboot><canvas id=nb-c></canvas><div class=nb-scan></div><div class=nb-vig></div>
+<div class=nb-hud><i class="nb-cn tl"></i><i class="nb-cn tr"></i><i class="nb-cn bl"></i><i class="nb-cn br"></i>
+<div class=nb-top><span class=nb-tag>SYS//MONOLITH</span><span id=nb-title class=nb-title data-t="NEURAL CORE BOOT SEQUENCE">NEURAL CORE BOOT SEQUENCE</span><span class=nb-tag id=nb-clock>T+00:00</span></div>
+<div class=nb-left><div class=nb-h>// LINK DIAGNOSTICS</div><div id=nb-info></div></div>
+<div class=nb-right><div class=nb-h>// SYNAPTIC LOG</div><div id=nb-log></div></div>
+<div class=nb-bot><div class=nb-pct><span id=nb-pct>00</span><small>%</small></div><div class=nb-barw><div class=nb-lab><span id=nb-stage>INITIALIZING</span><span id=nb-eta></span></div><div class=nb-bar><i id=nb-fill></i><b id=nb-tick></b></div>
+<div class=nb-seg id=nb-seg></div></div><button class=nb-hide onclick="NB.hide()">HIDE ▸</button></div>
+<div id=nb-done>LINK ESTABLISHED</div></div></div><div class=svcdown id=sd-ai><div><div class=sdi>🤖</div><b>The chat is not answering yet</b><p>The chat app you picked in the Harness tab (DeepSeek Harness or Open WebUI) is stopped or still starting. Right after switching, give it about 30 seconds; this page loads by itself as soon as it answers.</p><button onclick="tab('harness')">🛠 Harness tab</button> <button onclick="svcRetry('ai')">↻ Try again</button></div></div><iframe id=f-ai data-src="http://localhost:8080" allow="clipboard-read; clipboard-write; microphone; camera"></iframe></div>
 <div class=pane id=pane-models><div class=mdl-wrap>
 <div class=mdl-head><b>🧬 MODEL LIBRARY</b><span class=g id=mdl-sub>loading installed models…</span>
 <span style="margin-left:auto"></span>
@@ -1975,7 +2103,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=mdl-scroll id=mdl-scroll></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">2.4</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">2.5</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2348,7 +2476,7 @@ function tab(t){if(t==='eng'){LIBSEC='eng';t='lib'}CUR=t;try{localStorage.setIte
 document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('act',x.dataset.t===t));
 document.querySelectorAll('.pane').forEach(x=>x.classList.toggle('act',x.id==='pane-'+t));
 const f=document.getElementById('f-'+t);if(f&&!f.src)f.src=f.dataset.src;if(t==='art')setTimeout(artLoad,0);if(t==='music')setTimeout(()=>{muLoadStations();muRenderEq();muUI()},0);
-if(t==='lib'){libSec(LIBSEC,true);libLoad()}if(t==='logs')loadLogs();if(t==='harness'){hLoad();let hv='inst';try{hv=localStorage.getItem('mono-hview')||'inst'}catch(e){}hView(hv)}if(t==='bk')bkLoad();if(t==='neural'&&window.NN){if(!NN.loaded)nnLoad(false);NN.redraw=true;setTimeout(()=>{NN.redraw=true;if(NN.fitted)nnFit()},60)}if(t==='sys')nerd();if(t==='add')loadAdd();if(t==='dl'&&DL)renderDL(DL);if(t==='models')loadModels();history.replaceState(null,'','#'+t)}
+if(t==='lib'){libSec(LIBSEC,true);libLoad()}if(t==='logs')loadLogs();if(t==='ai'&&window.NB&&NB&&document.getElementById('nb-chip').classList.contains('on'))NB.show();if(t==='harness'){hLoad();let hv='inst';try{hv=localStorage.getItem('mono-hview')||'inst'}catch(e){}hView(hv)}if(t==='bk')bkLoad();if(t==='neural'&&window.NN){if(!NN.loaded)nnLoad(false);NN.redraw=true;setTimeout(()=>{NN.redraw=true;if(NN.fitted)nnFit()},60)}if(t==='sys')nerd();if(t==='add')loadAdd();if(t==='dl'&&DL)renderDL(DL);if(t==='models')loadModels();history.replaceState(null,'','#'+t)}
 var LOGBUF=[],LOGPAGE=0,LOGMORE=false,LOGSIG='',LOGBUSY=false;
 async function loadLogs(){try{const all=document.getElementById('allold').checked;LOGS=await fetch('/logs'+(all?'?all=1':'')).then(r=>r.json());let g='',h='';
 for(const l of LOGS){if(l.group!==g){g=l.group;h+=`<div class=lgrp>${esc(g)}</div>`}
@@ -2870,6 +2998,75 @@ function reset(){pos=null;try{localStorage.removeItem(KEY)}catch(e){}const m=el(
 function init(){const g=document.getElementById('mgrip');if(!g)return;g.addEventListener('pointerdown',start);g.addEventListener('dblclick',reset);place();
  addEventListener('resize',place);new MutationObserver(()=>{const m=el();if(m&&m.parentNode!==document.body)place()}).observe(document.body,{childList:true,subtree:true})}
 document.readyState==='loading'?document.addEventListener('DOMContentLoaded',init):init();setTimeout(place,1500)})();
+// ---- neural core boot screen: shown over the chat while the brain loads its model
+var NB=(function(){const R={st:null,shownFor:null,hidden:false,raf:0,p:0,shown:0,pts:null,syn:null,pulses:[],t0:0,log:[],last:'',stage:-1};
+const STAGES=[[0,'INITIALIZING NEURAL LATTICE'],[.08,'MAPPING WEIGHT TENSORS'],[.25,'STREAMING CORTEX SHARDS'],[.45,'ROUTING EXPERT CLUSTERS'],[.62,'BINDING ATTENTION HEADS'],[.78,'CALIBRATING KV MEMORY'],[.9,'WARMING SYNAPTIC CACHE'],[.97,'HANDSHAKE // AWAITING CORE']];
+const LOGS=['alloc tensor block 0x%h','map shard %n of weights','expert[%n] -> system RAM','attn.head[%n] bound','kv cache q8_0 slab %n','mtp draft head linked','rope freq table ok','layer %l/40 resident','cuda graph %h captured','synapse cluster %n online','gate tensor %h verified','vocab embed %n mapped'];
+function el(i){return document.getElementById(i)}
+function rnd(a,b){return a+Math.random()*(b-a)}
+function build(){const P=[];const N=2600;
+ for(let i=0;i<N;i++){let x,y,z,part=Math.random();
+  if(part<.86){let d;do{d=[rnd(-1,1),rnd(-1,1),rnd(-1,1)]}while(Math.hypot(...d)>1||Math.hypot(...d)<.2);const L=Math.hypot(...d);d=d.map(v=>v/L);
+   if(Math.abs(d[0])<.06)d[0]=.06*Math.sign(d[0]||1);const fold=1+.07*Math.sin(11*d[1]+4*d[2])*Math.sin(9*d[0]+3*d[2])+.04*Math.sin(23*d[2]);
+   x=d[0]*.86*fold+Math.sign(d[0])*.05;y=d[1]*.74*fold;z=d[2]*1.12*fold;if(y<-.42)y=-.42+(y+.42)*.35}
+  else if(part<.97){const a=rnd(0,6.283),b=rnd(-1,1),r=Math.sqrt(1-b*b);x=r*Math.cos(a)*.45;y=b*.2-.5;z=r*Math.sin(a)*.3-.7}
+  else{x=rnd(-.08,.08);y=rnd(-.95,-.45);z=rnd(-.35,-.2)}
+  const a=rnd(0,6.283),b=rnd(-1,1),r=rnd(2.2,4.5),q=Math.sqrt(1-b*b);
+  P.push({tx:x,ty:y,tz:z,x:q*Math.cos(a)*r,y:b*r,z:q*Math.sin(a)*r,th:Math.pow(Math.random(),.9),hue:Math.random()})}
+ const S=[];for(let k=0;k<900;k++){const i=(Math.random()*N)|0;let best=-1,bd=1e9;for(let t=0;t<24;t++){const j=(Math.random()*N)|0;if(j===i)continue;const a=P[i],b=P[j],d=(a.tx-b.tx)**2+(a.ty-b.ty)**2+(a.tz-b.tz)**2;if(d<bd){bd=d;best=j}}if(best>=0&&bd<.06)S.push([i,best])}
+ R.pts=P;R.syn=S}
+function frame(t){const c=el('nb-c');if(!c||!el('nboot').classList.contains('on')){R.raf=0;return}
+ const W=c.clientWidth,H=c.clientHeight,dpr=Math.min(2,devicePixelRatio||1);if(c.width!==W*dpr||c.height!==H*dpr){c.width=W*dpr;c.height=H*dpr}
+ const g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.fillStyle='rgba(5,6,10,.42)';g.fillRect(0,0,W,H);
+ // perspective grid floor
+ const hz=H*.72;g.strokeStyle='rgba(0,240,255,.10)';g.lineWidth=1;g.beginPath();for(let i=-14;i<=14;i++){g.moveTo(W/2+i*18,hz);g.lineTo(W/2+i*W*.16,H)}
+ const sh=(t/40)%40;for(let k=0;k<10;k++){const yy=hz+Math.pow((k*40+sh)/400,2)*(H-hz);g.moveTo(0,yy);g.lineTo(W,yy)}g.stroke();
+ R.shown+=(R.p-R.shown)*.04;const P=R.pts,ang=t/5200,ca=Math.cos(ang),sa=Math.sin(ang),tilt=.32+.06*Math.sin(t/3100),ct=Math.cos(tilt),st=Math.sin(tilt);
+ const sc=Math.min(W,H)*.34,cx=W/2,cy=H*.45,down=R.st&&R.st.state==='down';
+ const proj=new Array(P.length);
+ for(let i=0;i<P.length;i++){const p=P[i],on=R.shown>=p.th,k=on?.075:.012,jit=on?0:.004;
+  p.x+=((on?p.tx:p.x*1.0004)-p.x)*k+rnd(-jit,jit);p.y+=((on?p.ty:p.y)-p.y)*k+rnd(-jit,jit);p.z+=((on?p.tz:p.z)-p.z)*k;
+  let x=p.x*ca+p.z*sa,z=-p.x*sa+p.z*ca,y=p.y;const y2=y*ct-z*st,z2=y*st+z*ct;const f=3.2/(3.2+z2);
+  const gx=p.tx*ca+p.tz*sa,gz=-p.tx*sa+p.tz*ca,gy2=p.ty*ct-gz*st,gz2=p.ty*st+gz*ct,gf=3.2/(3.2+gz2);
+  proj[i]=[cx+x*sc*f,cy-y2*sc*f,z2,on,cx+gx*sc*gf,cy-gy2*sc*gf]}
+ // hologram of the finished brain, so the shape is there from the first second
+ g.fillStyle=down?'rgba(255,42,109,.10)':'rgba(0,240,255,.11)';for(let i=0;i<P.length;i+=2){const q=proj[i];if(!q[3])g.fillRect(q[4],q[5],1,1)}
+ g.globalCompositeOperation='lighter';
+ // synapses
+ g.lineWidth=.6;for(const [a,b] of R.syn){const A=proj[a],B=proj[b];if(!A[3]||!B[3])continue;const al=.05+.12*(1-(A[2]+1.3)/2.6);g.strokeStyle=down?`rgba(255,42,109,${al})`:`rgba(0,240,255,${al})`;g.beginPath();g.moveTo(A[0],A[1]);g.lineTo(B[0],B[1]);g.stroke()}
+ // firing pulses
+ if(Math.random()<.5&&R.syn.length){const s=R.syn[(Math.random()*R.syn.length)|0];if(proj[s[0]][3]&&proj[s[1]][3])R.pulses.push({s,u:0,v:rnd(.03,.07),c:Math.random()<.25?'#f3e600':(Math.random()<.5?'#ff2a6d':'#ffffff')})}
+ R.pulses=R.pulses.filter(q=>{q.u+=q.v;if(q.u>1)return false;const A=proj[q.s[0]],B=proj[q.s[1]];const x=A[0]+(B[0]-A[0])*q.u,y=A[1]+(B[1]-A[1])*q.u;g.fillStyle=q.c;g.shadowColor=q.c;g.shadowBlur=10;g.fillRect(x-1.5,y-1.5,3,3);g.shadowBlur=0;return true});
+ // neurons
+ for(let i=0;i<P.length;i++){const q=proj[i],d=(q[2]+1.3)/2.6,on=q[3];const s=on?2.6-d*1.5:1.3;
+  if(down)g.fillStyle=`rgba(255,${40+80*(1-d)|0},${90+40*(1-d)|0},${on?.9-d*.5:.35})`;
+  else if(on){const h=P[i].hue;g.fillStyle=h<.08?`rgba(243,230,0,${.95-d*.4})`:`rgba(${(255*d)|0},${(240-200*d)|0},${(255-40*d)|0},${.95-d*.55})`}else g.fillStyle='rgba(255,42,109,.35)';
+  g.fillRect(q[0]-s/2,q[1]-s/2,s,s);if(on&&d<.35&&P[i].hue<.25){g.fillStyle='rgba(0,240,255,.10)';g.fillRect(q[0]-3,q[1]-3,6,6)}}
+ g.globalCompositeOperation='source-over';
+ // scan sweep through the brain
+ const sy=cy-sc+((t/9)%(sc*2));g.fillStyle='rgba(243,230,0,.05)';g.fillRect(cx-sc*1.3,sy,sc*2.6,2);
+ R.raf=requestAnimationFrame(frame)}
+function hud(){const s=R.st;if(!s)return;const down=s.state==='down',el_=el('nboot');el_.classList.toggle('down',down);
+ if(!R.first)R.first=Date.now();const exp=Math.max(10,s.expect||90),e=s.elapsed!=null?s.elapsed:(Date.now()-R.first)/1000;let p=down?Math.min(.12,e/exp):1-Math.exp(-2.3*e/exp);p=Math.min(.97,p);R.p=Math.max(R.p,p);
+ const pct=Math.round(R.p*100);el('nb-pct').textContent=String(pct).padStart(2,'0');el('nb-fill').style.width=pct+'%';el('nb-tick').style.left=pct+'%';
+ el('nb-seg').innerHTML=Array.from({length:24},(_,i)=>`<i class="${i<pct/100*24?'on':''}"></i>`).join('');
+ let st=0;STAGES.forEach((x,i)=>{if(R.p>=x[0])st=i});el('nb-stage').textContent=down?'CORE OFFLINE // RESTARTING':STAGES[st][1];
+ const m=Math.floor(e/60),sec=Math.floor(e%60);el('nb-clock').textContent='T+'+String(m).padStart(2,'0')+':'+String(sec).padStart(2,'0');
+ const left=Math.max(0,exp-e);el('nb-eta').textContent=down?'':(s.learned?'ETA ~'+Math.ceil(left)+'s':'FIRST SYNC // LEARNING LOAD TIME');
+ el('nb-info').innerHTML=[['CORE',s.alias],['WEIGHTS',s.model],['MASS',s.size_gb?s.size_gb+' GB':'?'],['CONTEXT',s.ctx+' tok'],['SILICON',s.gpu||'?'],['EXPERTS',s.experts_in_ram?'SYSTEM RAM':'VRAM'],['DRAFT',s.mtp?'MTP ONLINE':'OFF'],['AVG SYNC',s.learned?s.expect+'s':'—']].map(([k,v])=>`${k.padEnd(9,'.')} <b>${esc(String(v))}</b>`).join('<br>');
+ if(st!==R.stage){R.stage=st;addLog('» '+STAGES[st][1].toLowerCase())}}
+function addLog(t){R.log.unshift(t);R.log=R.log.slice(0,14);el('nb-log').innerHTML=R.log.map((x,i)=>`<div class="${i===0?'new':''}">${esc(x)}</div>`).join('')}
+function chatter(){if(!el('nboot').classList.contains('on'))return;const f=LOGS[(Math.random()*LOGS.length)|0];addLog(f.replace('%h','0x'+((Math.random()*0xffffff)|0).toString(16).padStart(6,'0')).replace('%n',String((Math.random()*256)|0)).replace('%l',String(1+((Math.random()*40)|0))));setTimeout(chatter,rnd(260,900))}
+function glitch(){const t=el('nb-title');if(!t||!el('nboot').classList.contains('on'))return;t.classList.add('gl');setTimeout(()=>t.classList.remove('gl'),rnd(80,240));setTimeout(glitch,rnd(900,3200))}
+function show(){R.hidden=false;const b=el('nboot');if(b.classList.contains('on'))return;if(!R.pts)build();b.classList.remove('out');b.classList.add('on');R.t0=performance.now();hud();if(!R.raf)R.raf=requestAnimationFrame(frame);chatter();glitch()}
+function done(){const b=el('nboot');if(!b.classList.contains('on'))return;R.p=1;R.shown=1;el('nb-pct').textContent='100';el('nb-fill').style.width='100%';el('nb-tick').style.left='100%';el('nb-stage').textContent='LINK ESTABLISHED';
+ b.classList.add('out');R.first=0;setTimeout(()=>{b.classList.remove('on','out');R.p=0;R.shown=0;R.pts=null;R.log=[];R.stage=-1;const f=document.getElementById('f-ai');if(f&&f.src)f.src=f.src},1150)}
+function hide(){R.hidden=true;el('nboot').classList.remove('on')}
+async function poll(){let s=null;try{s=await fetch('/brain/state').then(r=>r.json())}catch(e){}
+ if(s){R.st=s;const busy=s.state!=='ok';el('nb-chip').classList.toggle('on',busy);if(busy){el('nb-chipv').textContent=s.state==='down'?'OFFLINE':Math.round(Math.max(R.p,.01)*100)+'%';if(CUR==='ai'&&!R.hidden)show();hud()}
+  else{R.hidden=false;done()}}
+ setTimeout(poll,s&&s.state!=='ok'?1500:8000)}
+setTimeout(poll,1200);return {show,hide,poll}})();
 var UPST=null,UPPOLL=0;
 async function upLoad(){try{const d=await fetch('/update/status').then(r=>r.json());UPST=d;
 document.getElementById('relb').classList.toggle('upd',d.state==='available');
@@ -6740,6 +6937,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps({"version": VERSION, "pid": os.getpid()}))
         if u.path == "/harness/state":
             return self.send(json.dumps(harness_state()))
+        if u.path == "/brain/state":
+            return self.send(json.dumps(brain_state()))
         if u.path == "/update/status":
             return self.send(json.dumps(update_status()))
         if u.path == "/harness/store":

@@ -11,6 +11,7 @@ Runs as the MONOLITH user. The dashboard's Harness tab and `monolith harness` bo
   monolith-harness remove NAME        uninstall an extension you added
   monolith-harness rate NAME up|down|clear [NOTE]   your own thumbs and note
   monolith-harness chat dsh|openwebui  pick the chat app (the dashboard starts one and stops the other)
+  monolith-harness updates            check for newer DSH and plugin versions that fit together (monolith-update applies them)
   monolith-harness catalog            refresh the extension catalog (all public DSH plugin directories)
   monolith-harness url                print the DSH web address with its sign-in token
   monolith-harness run                start DSH web (the monolith-harness service runs this)
@@ -199,16 +200,19 @@ def state():
     plugins = []
     for p in cat["plugins"]:
         c = measured.get(p["package"], p.get("cost"))
+        live = deps.get(p["package"], "")
         plugins.append({"id": p["id"], "name": p["package"], "title": p["title"], "why": p["why"],
                         "on": st["plugins"][p["id"]], "installed": p["package"] in deps, "running": p["package"] in sel,
                         "model_route": bool(p.get("model_route")), "extra": bool(p.get("extra")),
-                        "version": p.get("version") or re.split(r"[@#]", p["spec"])[-1], "cost": c,
+                        "version": re.split(r"[@#]", live)[-1] if live else (p.get("version") or re.split(r"[@#]", p["spec"])[-1]), "cost": c,
                         "cost_measured": p["package"] in measured})
     _, _, ctx = brain()
     return {"enabled": st["enabled"], "chat": st.get("chat", "openwebui"), "installed": os.access(DSH, os.X_OK) and bool(pkg), "port": PORT,
             "dsh_version": installed_dsh() or cat.get("dsh_version", "?"), "has_url": bool(url()), "context": ctx,
             "overhead": costs.get("current"), "overhead_at": costs.get("current_at"), "base_cost": cat.get("base_cost"),
-            "job": read_json(JOB, None), "ratings": read_json(RATINGS, {}), "catalog": store, "plugins": plugins}
+            "job": read_json(JOB, None), "ratings": read_json(RATINGS, {}), "catalog": store,
+            "updates": read_json(os.path.join(STATE_DIR, "updates.json"), None),
+            "upgrade": read_json(os.path.join(STATE_DIR, "upgrade.json"), None), "plugins": plugins}
 
 
 def installed_dsh():
@@ -487,9 +491,12 @@ def run():
                           "--trusted-host", "monolith", "--trusted-host", "monolith:%d" % PORT,
                           "--trusted-host", "localhost:%d" % PORT],
                          env=dsh_env(), cwd=HOME, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    logf = open(os.path.join(STATE_DIR, "dsh.log"), "w", encoding="utf-8")
     for line in p.stdout:
         sys.stdout.write(line)
         sys.stdout.flush()
+        logf.write(line)
+        logf.flush()
         m = re.match(r"dsh web: (http\S+)", line.strip())
         if m:
             write_atomic(URL_FILE, m.group(1) + "\n", 0o600)
@@ -519,6 +526,10 @@ def main(a):
         st["enabled"] = a[1] == "dsh"
         save_state(st)
         print(a[1])
+    elif cmd == "updates":
+        r = subprocess.run([os.path.join(NODE_BIN, "node"), os.path.join(PREFIX, "harness", "updates.mjs"), "--dsh", DSH_PKG,
+                            "--profile", PROFILE, "--out", os.path.join(STATE_DIR, "updates.json")], env=dsh_env(), timeout=600)
+        sys.exit(r.returncode)
     elif cmd == "catalog":
         sys.exit(refresh_catalog())
     elif cmd == "url":

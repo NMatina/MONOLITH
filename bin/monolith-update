@@ -4,7 +4,9 @@
 #
 #   monolith-update check    look for a newer version (prints JSON, changes nothing)
 #   monolith-update apply    update now: pull, put the new code live, health-check, roll back if it breaks
-#   monolith-update night    what the timer runs: apply, only if "update every night" is on
+#   monolith-update night    what the timer runs: apply, only if "update every night" is on, then the harness
+#   monolith-update harness  update DSH and its plugins to the newest versions that fit together,
+#                            trial-start DSH, and roll everything back if it does not come up clean
 #
 # It updates the code in /opt/monolith, the services and the harness plugins. Things only the full
 # installer does (first setup, new system packages) are flagged: the dashboard then says to run ./install.sh.
@@ -83,7 +85,7 @@ deploy() {
     cp "$SRC/VERSION" "$PREFIX/VERSION"
     chown -R root:root "$PREFIX/bin" "$PREFIX/dashboard" "$PREFIX/selfdev" "$PREFIX/agent" "$PREFIX/tools" "$PREFIX/voice" "$PREFIX/harness" "$PREFIX/VERSION"
     chmod -R go-w "$PREFIX/bin" "$PREFIX/dashboard" "$PREFIX/selfdev" "$PREFIX/agent" "$PREFIX/tools" "$PREFIX/voice" "$PREFIX/harness"
-    chmod 755 "$PREFIX"/bin/* "$PREFIX"/tools/* "$PREFIX"/selfdev/*.py "$PREFIX"/agent/*.py "$PREFIX"/dashboard/*.py "$PREFIX"/harness/monolith-harness
+    chmod 755 "$PREFIX"/bin/* "$PREFIX"/tools/* "$PREFIX"/selfdev/*.py "$PREFIX"/agent/*.py "$PREFIX"/dashboard/*.py "$PREFIX"/harness/monolith-harness "$PREFIX"/harness/dsh-want
     install -o root -g root -m 755 "$SRC/bin/monolith-deploy" /usr/local/sbin/monolith-deploy
     [ -f "$SRC/bin/monolith-update" ] && install -o root -g root -m 755 "$SRC/bin/monolith-update" /usr/local/sbin/monolith-update.new && mv /usr/local/sbin/monolith-update.new /usr/local/sbin/monolith-update
     # services: same templating as install.sh
@@ -104,15 +106,9 @@ deploy() {
     fi
     # harness: new DSH or plugin pins
     if [ -x "$PREFIX/node/bin/npm" ]; then
-        local DSH_V PNPM_V
-        DSH_V=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["dsh_version"])' "$PREFIX/harness/plugins.json")
-        PNPM_V=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["pnpm_version"])' "$PREFIX/harness/plugins.json")
-        if [ "$(cat "$PREFIX/node/.monolith-dsh" 2>/dev/null)" != "$DSH_V $PNPM_V built" ]; then
-            env PATH="$PREFIX/node/bin:/usr/bin:/bin" NO_UPDATE_NOTIFIER=1 npm_config_fund=false npm_config_audit=false \
-                "$PREFIX/node/bin/npm" install -g --prefix "$PREFIX/node" --loglevel=error \
-                --allow-scripts="@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs" \
-                "@deepseek-ai/dsh@$DSH_V" "pnpm@$PNPM_V" >>"$LOG" 2>&1 && echo "$DSH_V $PNPM_V built" > "$PREFIX/node/.monolith-dsh"
-        fi
+        local WANT
+        WANT=$(python3 -I "$PREFIX/harness/dsh-want" "$PREFIX")   # never moves DSH backwards
+        [ -n "$WANT" ] && dsh_install "$WANT"
         runuser -u "$MONO_USER" -- env HOME="$me_home" "$PREFIX/harness/monolith-harness" setup >>"$LOG" 2>&1 || true
     fi
     # restart everything that runs, except the brain (it only restarts when its own launcher changed)
@@ -120,6 +116,84 @@ deploy() {
         systemctl is-enabled -q "$u" 2>/dev/null && systemctl restart "$u"
     done
     if ! cmp -s "$PREFIX/bin/monolith-brain" "$PREFIX/bin.old/monolith-brain" 2>/dev/null; then systemctl restart monolith-brain; fi
+}
+
+dsh_install() {  # dsh_install <version>: DSH with its helpers' install steps allowed
+    local PNPM_V
+    PNPM_V=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["pnpm_version"])' "$PREFIX/harness/plugins.json")
+    env PATH="$PREFIX/node/bin:/usr/bin:/bin" NO_UPDATE_NOTIFIER=1 npm_config_fund=false npm_config_audit=false \
+        "$PREFIX/node/bin/npm" install -g --prefix "$PREFIX/node" --loglevel=error \
+        --allow-scripts="@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs" \
+        "@deepseek-ai/dsh@$1" "pnpm@$PNPM_V" >>"$LOG" 2>&1 && echo "$1 built" > "$PREFIX/node/.monolith-dsh"
+}
+
+# ---------------------------------------------------------------- harness (DSH + plugins) updates
+HSTATE="$MONO_DATA/state/harness"
+HSTATUS="$HSTATE/upgrade.json"
+U() { runuser -u "$MONO_USER" -- env HOME="$MONO_HOME" "$@"; }
+hstatus() { python3 -I - "$HSTATUS" "$1" "$2" <<'PY'
+import json, sys, time
+json.dump({"state": sys.argv[2], "message": sys.argv[3], "at": time.time()}, open(sys.argv[1], "w"))
+PY
+chown "$MONO_USER" "$HSTATUS" 2>/dev/null || true; }
+
+dsh_trial() {  # start DSH and make sure it comes up clean; 0 = good
+    local was t0
+    was=$(systemctl is-enabled monolith-harness 2>/dev/null || true)
+    t0=$(date +%s)
+    systemctl restart monolith-harness
+    for _ in $(seq 1 75); do
+        sleep 2
+        if [ -f "$HSTATE/url" ] && [ "$(stat -c %Y "$HSTATE/url")" -ge "$t0" ]; then
+            sleep 6
+            if grep -qiE "skipp|error:|failed to|cannot find module" "$HSTATE/dsh.log" 2>/dev/null; then break; fi
+            curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:${MONOLITH_HARNESS_PORT:-3080}/" | grep -qE '^(200|303|401)$' || break
+            [ "$was" = enabled ] || systemctl stop monolith-harness
+            return 0
+        fi
+        systemctl is-failed -q monolith-harness && break
+    done
+    [ "$was" = enabled ] || systemctl stop monolith-harness
+    return 1
+}
+
+harness_update() {
+    local H="$PREFIX/harness/monolith-harness" P="$MONO_HOME/.dsh/profiles/web" B="$HSTATE/rollback" PLAN OLD TARGET
+    [ -x "$PREFIX/node/bin/dsh" ] || { hstatus error "the harness is not installed"; return 1; }
+    hstatus checking "Looking for harness updates…"
+    U "$H" updates >/dev/null 2>>"$LOG" || { hstatus error "could not check for harness updates (no internet?)"; return 1; }
+    PLAN="$HSTATE/updates.json"
+    if ! python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["ready"] else 1)' "$PLAN"; then
+        hstatus current "The harness is up to date"; echo '{"ok":true,"updated":false}'; return 0
+    fi
+    OLD=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["dsh"]["current"])' "$PLAN")
+    TARGET=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["dsh"]["target"])' "$PLAN")
+    hstatus updating "Updating the harness…"
+    log "harness update: DSH $OLD -> $TARGET"
+    U mkdir -p "$B"; U cp -p "$P/package.json" "$B/package.json"; U cp -p "$P/pnpm-lock.yaml" "$B/pnpm-lock.yaml" 2>/dev/null || true
+    [ "$TARGET" != "$OLD" ] && { dsh_install "$TARGET" || { hstatus error "DSH $TARGET did not install; nothing changed"; return 1; }; }
+    python3 -I -c 'import json,sys;[print(p["spec"]) for p in json.load(open(sys.argv[1]))["plugins"]]' "$PLAN" | while read -r spec; do
+        U env PATH="$PREFIX/node/bin:/usr/bin:/bin" DSH_HOME="$MONO_HOME/.dsh" "$PREFIX/node/bin/dsh" plugin --profile web add "$spec" >>"$LOG" 2>&1 \
+            || log "plugin $spec did not update (kept the old one)"
+    done
+    U "$H" apply >/dev/null 2>>"$LOG"
+    if dsh_trial; then
+        log "harness updated"
+        U rm -rf "$B"
+        hstatus current "Harness updated$([ "$TARGET" != "$OLD" ] && echo " to DSH $TARGET")"
+        U "$H" updates >/dev/null 2>&1 || true
+        echo '{"ok":true,"updated":true}'
+    else
+        log "harness trial start failed, rolling back"
+        [ "$TARGET" != "$OLD" ] && dsh_install "$OLD"
+        U cp -p "$B/package.json" "$P/package.json"; [ -f "$B/pnpm-lock.yaml" ] && U cp -p "$B/pnpm-lock.yaml" "$P/pnpm-lock.yaml"
+        U env PATH="$PREFIX/node/bin:/usr/bin:/bin" DSH_HOME="$MONO_HOME/.dsh" "$PREFIX/node/bin/dsh" plugin --profile web install >>"$LOG" 2>&1 || true
+        U "$H" apply >/dev/null 2>>"$LOG"
+        systemctl is-enabled -q monolith-harness && systemctl restart monolith-harness
+        hstatus error "The harness update did not start cleanly, so MONOLITH put the old versions back. Nothing is lost."
+        echo '{"ok":false,"rolled_back":true}'
+        return 1
+    fi
 }
 
 rollback() {
@@ -169,6 +243,9 @@ case "${1:-check}" in
     night)
         python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("nightly", True) else 1)' "$SETTINGS" 2>/dev/null \
             || [ ! -f "$SETTINGS" ] || { log "nightly update is switched off"; exit 0; }
-        apply ;;
-    *) echo "usage: monolith-update [check|apply|night]"; exit 2 ;;
+        apply
+        if python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("harness_nightly", True) else 1)' "$SETTINGS" 2>/dev/null \
+            || [ ! -f "$SETTINGS" ]; then harness_update; fi ;;
+    harness) harness_update ;;
+    *) echo "usage: monolith-update [check|apply|night|harness]"; exit 2 ;;
 esac

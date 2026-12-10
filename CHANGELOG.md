@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.6 (2026-12-10)
+
+- **Harness updates.** MONOLITH watches DSH and every plugin for new releases. DSH only moves up when every plugin you have on supports the new version (otherwise it says which ones it is waiting for); plugins move to their newest release that fits. Each update gets a trial start and rolls back by itself if DSH doesn't come up clean. **UPDATE READY** banner with Update harness in the Harness tab; **Update the harness every night** (on by default, right after the MONOLITH update). Updates never move DSH backwards.
+- **Auto-hiding bottom menu.** After 10 seconds unused it swells, then shrinks into a glowing neon line in your theme colour. Hover the line (or press 1 to 9) to bring the menu back.
+- **Music player:** full size again, a mute button (remembered), the small text is gone (hover for the song), drag it by the grip or the equalizer bars, double-click it to open Music.
+
 ## 2.5 (2026-12-10)
 
 - **Neural core boot screen.** While the brain loads its model, the chat tab shows a live 3D brain of light particles assembling itself, firing synapses, a neon HUD with the real model, size, GPU and context, a log, and a progress bar that learns how long your brain takes to load. A NEURAL CORE chip in the top bar shows progress from any tab. It flashes LINK ESTABLISHED and opens the chat when the brain is ready.

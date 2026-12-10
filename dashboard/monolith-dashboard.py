@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 2.5 · 2026-12-10"
-RELEASE = "2.5"
+VERSION = "MONOLITH 2.6 · 2026-12-10"
+RELEASE = "2.6"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -47,6 +47,15 @@ def harness_state():
         return {"installed": False, "enabled": False, "plugins": [], "service": "missing", "error": str(e), "dsh_version": "?"}
     r = subprocess.run(["systemctl", "is-active", "monolith-harness"], stdout=subprocess.PIPE, text=True)
     st["service"] = r.stdout.strip() or "unknown"
+    try:
+        st["harness_nightly"] = bool(json.load(open(os.path.join(DATA, "state", "update-settings.json"))).get("harness_nightly", True))
+    except (OSError, ValueError):
+        st["harness_nightly"] = True
+    hu = st.get("updates") or {}
+    if time.time() - (hu.get("checked") or 0) > 6 * 3600 and time.time() - UPDATE_KICK.get("h", 0) > 900:
+        UPDATE_KICK["h"] = time.time()   # look for harness updates on its own every 6 hours
+        subprocess.Popen(harness_cmd("updates"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                         env={**os.environ, "HOME": HOME})
     return st
 
 
@@ -205,8 +214,15 @@ def update_action(u, body):
                 "an update is already running" if "already" in r.stderr else "could not start: " + r.stderr[-200:]}
     if u == "/update/settings":
         path = os.path.join(DATA, "state", "update-settings.json")
+        try:
+            cur = json.load(open(path, encoding="utf-8"))
+        except (OSError, ValueError):
+            cur = {}
+        for k in ("nightly", "harness_nightly"):
+            if k in body:
+                cur[k] = bool(body[k])
         with open(path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump({"nightly": bool(body.get("nightly"))}, f)
+            json.dump(cur, f)
         os.replace(path + ".tmp", path)
         return {"msg": "saved"}
     return {"msg": "unknown"}
@@ -1621,18 +1637,20 @@ border:var(--bw,1px) solid rgba(120,200,255,.35);border-radius:calc(16px*var(--r
 .mini .mt{min-width:0;flex:1;overflow:hidden;cursor:pointer;display:flex;flex-direction:column;line-height:1.15}.mini .mt b{font-size:.76em;color:#e6edf3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.mini .mt span{font-size:.66em;color:#8b949e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tabs{min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}
 /* music player: a small floating panel, bottom-right by default, drag it anywhere by its grip */
-body>.mini,#mini{position:fixed!important;left:0;top:0;right:auto!important;bottom:auto!important;z-index:8999;margin:0!important;width:300px!important;max-width:none!important;min-width:0!important;flex:none!important;height:auto!important;
- padding:.35em .55em .35em .3em!important;--s:.75;--lift:0px;--tilt:0deg;transform:translateY(var(--lift)) rotate(var(--tilt)) scale(var(--s));transform-origin:0 0;
+body>.mini,#mini{position:fixed!important;left:0;top:0;right:auto!important;bottom:auto!important;z-index:8999;margin:0!important;width:auto!important;max-width:none!important;min-width:0!important;flex:none!important;height:auto!important;
+ padding:.4em .6em .4em .35em!important;gap:.4em!important;--s:1;--lift:0px;--tilt:0deg;transform:translateY(var(--lift)) rotate(var(--tilt)) scale(var(--s));transform-origin:0 0;
  box-shadow:0 6px 24px rgba(0,0,0,.55),inset 0 0 12px rgba(0,0,0,.6);opacity:.94;transition:opacity .2s,box-shadow .25s,transform .25s cubic-bezier(.2,.9,.3,1.3);visibility:hidden}
 #mini.placed{visibility:visible}#mini:hover{opacity:1}
+#mini .mt{display:none!important}#mini canvas{width:96px!important;height:30px!important;cursor:grab;touch-action:none}#mini.drag canvas{cursor:grabbing}
+#mini button{font-size:1.05em!important;padding:.2em .5em!important}#mini #mu-mute.on{color:#ff2a6d;border-color:#ff2a6d}
 #mini .mgrip{flex:none;width:14px;align-self:stretch;margin-right:.2em;border-radius:5px;cursor:grab;touch-action:none;
  background:radial-gradient(circle,#8b949e 1.1px,transparent 1.6px) 0 0/7px 6px,linear-gradient(180deg,#1c2433,#0d121b);box-shadow:inset 0 1px 0 rgba(255,255,255,.08),inset 0 -1px 0 rgba(0,0,0,.6);transition:background-color .2s}
 #mini .mgrip:hover{background:radial-gradient(circle,#58d6ff 1.1px,transparent 1.6px) 0 0/7px 6px,linear-gradient(180deg,#1c2a3d,#0d1520)}
-#mini.drag{--s:.8;--lift:-4px;opacity:1;transition:box-shadow .2s,transform .12s ease-out;box-shadow:0 0 0 1px #58d6ff,0 0 22px rgba(88,214,255,.55),0 22px 44px rgba(0,0,0,.65)}
+#mini.drag{--s:1.07;--lift:-4px;opacity:1;transition:box-shadow .2s,transform .12s ease-out;box-shadow:0 0 0 1px #58d6ff,0 0 22px rgba(88,214,255,.55),0 22px 44px rgba(0,0,0,.65)}
 #mini.drag .mgrip{cursor:grabbing}
 #mini.land{animation:miniland .5s cubic-bezier(.2,.9,.3,1.4)}
-@keyframes miniland{0%{--s:.8}35%{--s:.71}65%{--s:.77}100%{--s:.75}}
-@property --s{syntax:'<number>';inherits:false;initial-value:.75}
+@keyframes miniland{0%{--s:1.07}35%{--s:.94}65%{--s:1.03}100%{--s:1}}
+@property --s{syntax:'<number>';inherits:false;initial-value:1}
 .mini-ring{position:fixed;z-index:8998;pointer-events:none;border:2px solid #58d6ff;border-radius:12px;animation:miniring .6s ease-out forwards}
 @keyframes miniring{from{opacity:.9;transform:scale(1)}to{opacity:0;transform:scale(1.25)}}@media(max-width:1480px){.tab{font-size:.85em}.topbar h1{font-size:1.1em}}.tab{padding:0 clamp(.45em,.75vw,1.1em)!important}
 .muwrap{display:flex;flex-direction:column;height:100%;padding:1.2vh 1vw;gap:1vh}.muhead{display:flex;align-items:center;gap:.8em;flex:0 0 auto;white-space:nowrap;min-width:0}.muhead>b{flex:none}#mu-cache{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:.4em}#mu-cache>*{flex:none}.muhead button{flex:none;padding:.15em .55em}.muhead b{color:#58d6ff;font-size:1.2em;letter-spacing:.1em}
@@ -1716,6 +1734,27 @@ body>.mini,#mini{position:fixed!important;left:0;top:0;right:auto!important;bott
 #nboot.out #nb-done{animation:nbdone 1.1s ease-out}@keyframes nbdone{0%{opacity:0;letter-spacing:1em}25%{opacity:1;letter-spacing:.3em}100%{opacity:0}}
 #nb-chip{display:none;margin-left:.6em;cursor:pointer;font-family:ui-monospace,monospace;font-size:11px;letter-spacing:.18em;color:#f3e600;border:1px solid #f3e600;padding:2px 8px;box-shadow:0 0 8px rgba(243,230,0,.4);animation:nbchip 1.2s ease-in-out infinite;white-space:nowrap}
 #nb-chip.on{display:inline-block}#nb-chip b{color:#00f0ff}@keyframes nbchip{50%{box-shadow:0 0 16px rgba(243,230,0,.8)}}
+/* bottom menu auto-hide: after 10 s unused it swells, then shrinks into a neon line; hover the line to bring it back */
+#mono-dock{transform-origin:50% 100%}
+#mono-dock.dk-going{animation:dkgo 1.15s cubic-bezier(.5,0,.75,0) forwards;pointer-events:none}
+#mono-dock.dk-gone{visibility:hidden;pointer-events:none;animation:none}
+#mono-dock.dk-back{animation:dkback .55s cubic-bezier(.2,.9,.3,1.25)}
+@keyframes dkgo{0%{transform:translateX(-50%) scale(1);opacity:1}22%{transform:translateX(-50%) scale(1.2);opacity:1;filter:brightness(1.35)}
+ 70%{transform:translateX(-50%) scale(.55,.18);opacity:.9;filter:brightness(1.8) saturate(1.6)}100%{transform:translateX(-50%) scale(.42,.03);opacity:0;filter:brightness(2.5)}}
+@keyframes dkback{0%{transform:translateX(-50%) scale(.42,.03);opacity:0;filter:brightness(2.5)}55%{transform:translateX(-50%) scale(1.05);opacity:1;filter:brightness(1.3)}100%{transform:translateX(-50%) scale(1);filter:none}}
+#dk-line{position:fixed;left:50%;bottom:0;transform:translateX(-50%);z-index:8990;height:34px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;padding:0 18px 7px;cursor:pointer;
+ opacity:0;pointer-events:none;transition:opacity .45s ease;--nl:var(--dk-acc,#58d6ff)}
+#dk-line.on{opacity:1;pointer-events:auto}
+#dk-line .bar{position:relative;flex:none;height:4px;width:100%;border-radius:4px;overflow:hidden;
+ background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--nl) 65%,transparent) 12%,var(--nl) 50%,color-mix(in srgb,var(--nl) 65%,transparent) 88%,transparent);
+ box-shadow:0 0 8px var(--nl),0 0 20px color-mix(in srgb,var(--nl) 55%,transparent);animation:dkbreath 2.6s ease-in-out infinite}
+#dk-line .bar::after{content:"";position:absolute;top:0;bottom:0;width:22%;left:-25%;background:linear-gradient(90deg,transparent,#fff,transparent);opacity:.85;animation:dksweep 2.8s ease-in-out infinite}
+#dk-line .cue{flex:none;font:600 10px/1 ui-monospace,Menlo,monospace;letter-spacing:.32em;color:var(--nl);text-shadow:0 0 8px var(--nl);margin-bottom:5px;opacity:.75;animation:dkcue 2.6s ease-in-out infinite;white-space:nowrap}
+#dk-line:hover .bar{height:6px;box-shadow:0 0 14px var(--nl),0 0 34px var(--nl)}#dk-line:hover .cue{opacity:1}
+@keyframes dkbreath{50%{box-shadow:0 0 14px var(--nl),0 0 32px color-mix(in srgb,var(--nl) 70%,transparent)}}
+@keyframes dksweep{0%{left:-25%}60%,100%{left:105%}}
+@keyframes dkcue{0%,100%{transform:translateY(0);opacity:.55}50%{transform:translateY(-3px);opacity:1}}
+.hupd{display:flex;gap:.7em;align-items:center;flex-wrap:wrap;padding:.5em .8em;border:1px solid #30363d;border-radius:8px}.hupd b{color:#8b949e;letter-spacing:.12em}.hupd.ready{border-color:#3fb950;background:rgba(63,185,80,.08);box-shadow:0 0 12px rgba(63,185,80,.25)}.hupd.ready b{color:#3fb950}.hupd button{background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:.3em .8em;cursor:pointer}.hupd .upgo{background:#238636;border-color:#2ea043;font-weight:bold}
 .upbox{display:flex;gap:.7em;align-items:center;flex-wrap:wrap;margin:.6em 0 1em;padding:.7em .9em;border:1px solid #1f6feb;border-radius:8px;background:rgba(31,111,235,.08)}.upbox b{color:#58d6ff;letter-spacing:.12em}.upbox button{background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:.35em .9em;cursor:pointer}.upbox .upgo{background:#238636;border-color:#2ea043;font-weight:bold}.upbox ul{margin:.3em 0 0;padding-left:1.2em}
 .relb.upd{box-shadow:0 0 0 2px #3fb950,0 0 10px #3fb950}.relb.upd::after{content:" ⬆";color:#3fb950}
 .hchat{display:flex;gap:.7em;align-items:center;flex-wrap:wrap;padding:.6em .8em;border:1px solid #1f6feb;border-radius:8px;background:rgba(31,111,235,.08)}.hchat b{color:#58d6ff;letter-spacing:.12em}.hchat button{background:#161b22;border:1px solid #30363d;color:#8b949e;border-radius:6px;padding:.4em 1em;cursor:pointer;font-weight:bold}.hchat button.act{color:#fff;border-color:#3fb950;background:rgba(63,185,80,.18);box-shadow:0 0 10px rgba(63,185,80,.3)}
@@ -1944,7 +1983,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 2.5">2.5</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 2.6">2.6</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -1964,8 +2003,8 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 <div class=tab data-t=logs onclick="tab('logs')">📜 Logs <span id=logbadge class=bad></span></div>
 <div class=tab data-t=models onclick="tab('models')">🧬 Models</div>
 </div>
-<div class=mini id=mini><span class=mgrip id=mgrip title="drag to move the music player (double-click: back to the corner)"></span><button onclick="muPrev()" title="previous">⏮</button><button id=mu-pp onclick="muToggle()" title="play / pause">▶</button><button onclick="muNext()" title="next">⏭</button>
-<canvas id=mu-eqc title="live equalizer"></canvas><div class=mt onclick="tab('music')" title="open Music"><b id=mu-t>🎵 press ▶ for music</b><span id=mu-s>MONOLITH Synth · classical · free</span></div></div>
+<div class=mini id=mini><span class=mgrip id=mgrip title="drag to move the music player (double-click: back to the corner)"></span><button onclick="muPrev()" title="previous">⏮</button><button id=mu-pp onclick="muToggle()" title="play / pause">▶</button><button onclick="muNext()" title="next">⏭</button><button id=mu-mute onclick="muMute()" title="mute">🔊</button>
+<canvas id=mu-eqc title="drag to move · double-click to open Music"></canvas><div class=mt onclick="tab('music')" title="open Music"><b id=mu-t>🎵 press ▶ for music</b><span id=mu-s>MONOLITH Synth · classical · free</span></div></div>
 <audio id=mu-audio preload=auto></audio><button id=ecobtn style="display:none" class=ecob onclick="ecoCycle()" title="AUTO: full speed while you use the page, slower when idle, no glow when the GPU is busy · ECO: always light · MAX: always full">⚡ AUTO</button><div class=sub id=sub style="display:none">loading…</div></div>
 <div class=pane id=pane-dash>
 <div class=wrap><div class=left>
@@ -2039,6 +2078,9 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <button onclick="window.open('/harness/open','_blank')">Open DSH ↗</button></div>
 <div class=hchat><b>CHAT APP</b><span class=g>the 🤖 MONOLITH tab shows one, the other is stopped:</span>
 <button id=hc-dsh onclick="hChat('dsh')">🐋 DeepSeek Harness</button><button id=hc-openwebui onclick="hChat('openwebui')">💬 Open WebUI</button><span class=g id=hc-note></span></div>
+<div class=hupd id=hupd><b id=hu-t>HARNESS UPDATES</b><span id=hu-msg class=g>…</span><span style="margin-left:auto"></span>
+<label class=g><input type=checkbox id=hu-night style="flex:none;width:auto" onchange="huNight(this.checked)"> Update the harness every night</label>
+<button onclick="huCheck()">⟳ Check</button><button id=hu-go class=upgo style="display:none" onclick="huGo()">⬆ Update harness</button><div id=hu-list class=g style="flex-basis:100%"></div></div>
 <div id=h-inst style="display:flex;flex-direction:column;gap:.6em;min-height:0;flex:1">
 <div class=hcost id=h-cost></div>
 <div style="display:flex;gap:.6em;align-items:center"><span class=g>DeepSeek Harness (DSH) running on your MONOLITH brain. Tick a plugin to switch it on or off. DSH restarts by itself, which takes about 30 seconds.</span><span style="margin-left:auto"></span><button onclick="hAll(true)">All on</button><button onclick="hAll(false)">All off</button></div>
@@ -2103,7 +2145,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=mdl-scroll id=mdl-scroll></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">2.5</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">2.6</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2165,6 +2207,14 @@ function hTok(n){return n==null?'?':n>=1000?(n/1000).toFixed(1)+'K':String(n)}
 async function hLoad(){const el=document.getElementById('h-list');try{const s=await fetch('/harness/state').then(r=>r.json());HSTATE=s;
 document.getElementById('h-on').checked=!!s.enabled;
 for(const k of ['dsh','openwebui'])document.getElementById('hc-'+k).classList.toggle('act',s.chat===k);
+{const u=s.updates,g=s.upgrade||{},box=document.getElementById('hupd'),ready=!!(u&&u.ready)&&g.state!=='updating';box.classList.toggle('ready',ready);
+document.getElementById('hu-t').textContent=g.state==='updating'?'UPDATING…':(ready?'⬆ UPDATE READY':'HARNESS UPDATES');document.getElementById('hu-go').style.display=ready?'inline-block':'none';
+let m=g.state==='updating'?g.message:(g.state==='error'?g.message:(ready?'':'Up to date'+(u&&u.checked?' · checked '+new Date(u.checked*1000).toLocaleString():'')));
+let L=[];if(u){if(u.dsh.target!==u.dsh.current)L.push('DSH '+u.dsh.current+' → <b style="color:#e6edf3">'+esc(u.dsh.target)+'</b>');
+for(const p of u.plugins||[])L.push(esc(p.name)+' '+esc(p.current)+' → <b style="color:#e6edf3">'+esc(p.target)+'</b>'+(p.checked?'':' <span class=g>(no declared range; the trial start checks it)</span>'));
+if(u.dsh.latest!==u.dsh.target&&(u.dsh.blocked||[]).length)L.push('<span class=bad>DSH '+esc(u.dsh.latest)+' is out, waiting for: '+u.dsh.blocked.map(b=>esc(b.name)).join(', ')+'</span>')}
+document.getElementById('hu-msg').textContent=m||'';document.getElementById('hu-list').innerHTML=L.length&&(ready||L.some(x=>x.includes('waiting')))?L.join(' · '):'';
+document.getElementById('hu-night').checked=s.harness_nightly!==false;if(g.state==='updating'){clearTimeout(HJOB);HJOB=setTimeout(hLoad,3000)}}
 document.getElementById('hc-note').textContent=s.chat==='dsh'?'DeepSeek Harness is your chat. Open WebUI is stopped.':'Open WebUI is your chat. DeepSeek Harness is stopped.';
 const on=s.plugins.filter(p=>p.on).length;document.getElementById('h-sub').textContent=!s.installed?'not installed yet: run ./install.sh':(!s.enabled?'switched off':(s.service==='active'?'running':'starting… ('+s.service+')')+' · '+on+' of '+s.plugins.length+' plugins on · DSH '+s.dsh_version);
 let est=s.base_cost||0;for(const p of s.plugins)if(p.on&&p.cost)est+=p.cost;const used=s.overhead||est,ctx=s.context||16384,pct=Math.min(100,Math.round(used*100/ctx));
@@ -2175,6 +2225,9 @@ catch(e){el.textContent='could not read the harness state: '+e}}
 async function hChat(which){if(HSTATE&&HSTATE.chat===which){toast('Already your chat app');return}
 const r=await fetch('/harness/chat',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify({which})}).then(r=>r.json());toast(r.msg);
 setTimeout(hLoad,1500);setTimeout(()=>{const fa=document.getElementById('f-ai');if(fa){fa.dataset.src=which==='dsh'?'/harness/open':'';}if(typeof go==='function')go()},4000)}
+async function huCheck(){document.getElementById('hu-msg').textContent='checking npm and GitHub…';const r=await fetch('/harness/upcheck',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).catch(()=>({}));if(r.msg)toast(r.msg);hLoad()}
+async function huGo(){if(!confirm('Update the harness now? DSH restarts (about 30 seconds). If it does not start cleanly, the old versions come back by themselves.'))return;const r=await fetch('/harness/upgrade',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:'{}'}).then(r=>r.json());toast(r.msg);setTimeout(hLoad,1500)}
+async function huNight(on){await fetch('/update/settings',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify({harness_nightly:on})});toast(on?'The harness updates itself every night':'Nightly harness updates off')}
 async function hSet(id,on){if(id==='qwen'&&!on&&!confirm('Without this plugin DSH has no local model. Switch it off anyway?')){hLoad();return}toast(await post('/harness/set',{id,on}));setTimeout(hLoad,1500)}
 async function hAll(on){toast(await post('/harness/set',{id:'all',on}));setTimeout(hLoad,1500)}
 const HCOMPAT={yes:['ok','✓ Works with your DSH'],warn:['warn','⚠ Reported failing'],untested:['','? Untested'],no:['bad','✕ Not compatible'],unknown:['','? Unknown']};
@@ -2979,7 +3032,7 @@ function themeSet(n){document.cookie='mono-theme='+n+';path=/;max-age=31536000;S
 // ---- floating music player: bottom-right by default, drag by the grip, remembered across reboots
 (function(){const KEY='mono-mini-pos',M=8;let pos=null;try{pos=JSON.parse(localStorage.getItem(KEY)||'null')}catch(e){}
 function el(){return document.getElementById('mini')}
-function size(m){return [m.offsetWidth*.75,m.offsetHeight*.75]}  // its resting size (75%), whatever the animation is doing
+function size(m){return [m.offsetWidth,m.offsetHeight]}  // its resting size, whatever the animation is doing
 function place(){const m=el();if(!m)return;if(m.parentNode!==document.body)document.body.appendChild(m);
  const [w,h]=size(m);let x,y;if(pos){x=pos.rx*(innerWidth-w);y=pos.ry*(innerHeight-h)}else{x=innerWidth-w-12;y=innerHeight-h-10}
  x=Math.max(M,Math.min(innerWidth-w-M,x));y=Math.max(M,Math.min(innerHeight-h-M,y));m.style.left=x+'px';m.style.top=y+'px';m.classList.add('placed')}
@@ -2995,7 +3048,9 @@ function start(ev){const m=el();if(!m||ev.button>0)return;ev.preventDefault();co
   try{localStorage.setItem(KEY,JSON.stringify(pos))}catch(e){}setTimeout(()=>ring(m),60)}
  g.addEventListener('pointermove',mv);g.addEventListener('pointerup',up);g.addEventListener('pointercancel',up)}
 function reset(){pos=null;try{localStorage.removeItem(KEY)}catch(e){}const m=el();m.classList.add('land');place();setTimeout(()=>{m.classList.remove('land');ring(m)},60)}
-function init(){const g=document.getElementById('mgrip');if(!g)return;g.addEventListener('pointerdown',start);g.addEventListener('dblclick',reset);place();
+function init(){const g=document.getElementById('mgrip');if(!g)return;g.addEventListener('pointerdown',start);const eq=document.getElementById('mu-eqc');if(eq)eq.addEventListener('pointerdown',start);
+ el().addEventListener('dblclick',e=>{if(e.target.closest('button'))return;e.preventDefault();tab('music')});
+ setInterval(()=>{const m=el(),t=document.getElementById('mu-t'),u=document.getElementById('mu-s');if(m&&t)m.title=(t.textContent||'')+(u&&u.textContent?' · '+u.textContent:'')},2000);place();
  addEventListener('resize',place);new MutationObserver(()=>{const m=el();if(m&&m.parentNode!==document.body)place()}).observe(document.body,{childList:true,subtree:true})}
 document.readyState==='loading'?document.addEventListener('DOMContentLoaded',init):init();setTimeout(place,1500)})();
 // ---- neural core boot screen: shown over the chat while the brain loads its model
@@ -3067,6 +3122,27 @@ async function poll(){let s=null;try{s=await fetch('/brain/state').then(r=>r.jso
   else{R.hidden=false;done()}}
  setTimeout(poll,s&&s.state!=='ok'?1500:8000)}
 setTimeout(poll,1200);return {show,hide,poll}})();
+// ---- bottom menu auto-hide (10 s unused -> neon line; hover the line to bring the menu back)
+(function(){const IDLE=10000;let t=0,line=null,state='shown';
+function dock(){return document.getElementById('mono-dock')}
+function mkLine(){if(line)return line;line=document.createElement('div');line.id='dk-line';line.title='mouse over to open the menu';
+ line.innerHTML='<div class=cue>▲ MENU ▲</div><div class=bar></div>';document.body.appendChild(line);
+ line.addEventListener('mouseenter',show);line.addEventListener('click',show);return line}
+function size(){const d=dock();if(d&&line){const w=d.getBoundingClientRect().width;if(w>40)line.style.width=Math.round(Math.max(220,w*.42))+'px'}}
+function arm(){clearTimeout(t);t=setTimeout(hide,IDLE)}
+function hide(){const d=dock();if(!d||state!=='shown')return;if(d.matches(':hover')||d.contains(document.activeElement)){arm();return}
+ mkLine();size();state='going';d.classList.remove('dk-back');d.classList.add('dk-going');
+ setTimeout(()=>{if(state!=='going')return;line.classList.add('on')},700);
+ setTimeout(()=>{if(state!=='going')return;d.classList.remove('dk-going');d.classList.add('dk-gone');state='gone'},1150)}
+function show(){const d=dock();if(!d||state==='shown')return;state='shown';if(line)line.classList.remove('on');
+ d.classList.remove('dk-going','dk-gone');void d.offsetWidth;d.classList.add('dk-back');setTimeout(()=>d.classList.remove('dk-back'),600);arm()}
+function hook(){const d=dock();if(!d||d.dataset.ah)return;d.dataset.ah='1';
+ for(const ev of ['mousemove','mouseenter','pointerdown','wheel','focusin'])d.addEventListener(ev,()=>{if(state==='shown')arm()},{passive:true});
+ d.addEventListener('mouseleave',arm);arm()}
+// number keys (the menu's shortcuts) bring it back too
+addEventListener('keydown',e=>{if(/^[1-9]$/.test(e.key)&&!/INPUT|TEXTAREA|SELECT/.test((document.activeElement||{}).tagName||'')){show()}});
+addEventListener('resize',size);
+new MutationObserver(hook).observe(document.body,{childList:true});setTimeout(hook,1500);hook()})();
 var UPST=null,UPPOLL=0;
 async function upLoad(){try{const d=await fetch('/update/status').then(r=>r.json());UPST=d;
 document.getElementById('relb').classList.toggle('upd',d.state==='available');
@@ -3092,7 +3168,7 @@ function muInit(){if(MU.ctx)return true;const C=window.AudioContext||window.webk
 const ctx=MU.ctx=new C();MU.in=ctx.createGain();let n=MU.in;
 MU.eq=EQF.map((f,i)=>{const b=ctx.createBiquadFilter();b.type=i===0?'lowshelf':i===4?'highshelf':'peaking';b.frequency.value=f;b.Q.value=.9;n.connect(b);n=b;return b});
 const comp=ctx.createDynamicsCompressor();comp.threshold.value=-14;comp.ratio.value=3;comp.attack.value=.01;comp.release.value=.2;n.connect(comp);
-MU.out=ctx.createGain();MU.out.gain.value=MU.vol;comp.connect(MU.out);
+MU.out=ctx.createGain();MU.out.gain.value=MU.muted?0:MU.vol;comp.connect(MU.out);
 // Both the synth and the song player use this output. Preserve the user's volume while the mic is held.
 MU.voiceGain=ctx.createGain();MU.voiceGain.gain.value=MU.voiceCapture?0:1;MU.out.connect(MU.voiceGain);
 MU.an=ctx.createAnalyser();MU.an.fftSize=256;MU.an.smoothingTimeConstant=.78;MU.voiceGain.connect(MU.an);MU.an.connect(ctx.destination);
@@ -3107,7 +3183,7 @@ if('mediaSession' in navigator){for(const [a,f] of [['play',()=>muResume()],['pa
 return true}
 function muEqSet(g,quiet){MU.gains=g.slice();(MU.eq||[]).forEach((b,i)=>b.gain.value=g[i]);try{localStorage.setItem('mu-gains',JSON.stringify(g))}catch(e){}if(!quiet)muRenderEq()}
 function muPreset(p){MU.eqp=p;try{localStorage.setItem('mu-eq',p)}catch(e){}muEqSet(EQP[p]);toast('EQ: '+p)}
-function muVol(v){MU.vol=v;if(MU.out)MU.out.gain.value=MU.paused?0:v;try{localStorage.setItem('mu-vol',v)}catch(e){}}
+function muVol(v){MU.vol=v;if(MU.out)MU.out.gain.value=MU.paused||MU.muted?0:v;try{localStorage.setItem('mu-vol',v)}catch(e){}}
 function muVoiceCapture(active){
     active=!!active;
     if(MU.voiceCapture===active)return;
@@ -3154,7 +3230,7 @@ async function muReady(id){
     if(id!==MU.playId||!muInit())return false;
     await MU.ctx.resume();
     if(id!==MU.playId)return false;
-    MU.out.gain.value=MU.vol;
+    MU.out.gain.value=MU.muted?0:MU.vol;
     return true;
 }
 async function muResume(at=Date.now()){
@@ -3165,6 +3241,9 @@ async function muResume(at=Date.now()){
     if(MU.st==='gen')MU.gen.start();else MU.el.play().catch(()=>{});
     muUI();
 }
+function muMute(on){MU.muted=on===undefined?!MU.muted:!!on;try{localStorage.setItem('mu-muted',MU.muted?'1':'')}catch(e){}
+ if(MU.out)MU.out.gain.value=MU.paused||MU.muted?0:MU.vol;if(MU.el)MU.el.muted=MU.muted;const b=document.getElementById('mu-mute');if(b){b.textContent=MU.muted?'🔇':'🔊';b.classList.toggle('on',MU.muted);b.title=MU.muted?'unmute':'mute'}}
+setTimeout(()=>{try{if(localStorage.getItem('mu-muted'))muMute(true)}catch(e){}},500);
 async function muToggle(){if(muOn())muPause();else await muResume()}
 async function muList(id){if(MU.lists[id]&&id!=='mine')return MU.lists[id];const l=await fetch('/music/list?st='+id).then(r=>r.json()).catch(()=>[]);MU.lists[id]=l;return l}
 function shuffle(a){a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
@@ -7092,6 +7171,15 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(harness_set(body)))
         if u in ("/update/check", "/update/apply", "/update/settings"):
             return self.send(json.dumps(update_action(u, body)))
+        if u == "/harness/upcheck":
+            r = subprocess.run(harness_cmd("updates"), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=600,
+                               env={**os.environ, "HOME": HOME})
+            return self.send(json.dumps({"msg": "checked" if r.returncode == 0 else "check failed: " + r.stderr[-200:]}))
+        if u == "/harness/upgrade":
+            r = subprocess.run(["systemd-run", "--unit=monolith-harness-update", "--collect", "--quiet", UPDATER, "harness"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
+            return self.send(json.dumps({"msg": "Updating the harness… (about a minute)" if r.returncode == 0 else
+                                         "an update is already running" if "already" in r.stderr else "could not start: " + r.stderr[-200:]}))
         if u == "/harness/chat":
             return self.send(json.dumps(chat_switch(body)))
         if u == "/harness/ext":

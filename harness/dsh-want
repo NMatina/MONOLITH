@@ -1,0 +1,26 @@
+#!/usr/bin/python3 -I
+"""Print the DSH version to (re)install, or nothing when the installed one is fine.
+
+Never goes backwards: once the harness updater has moved DSH past MONOLITH's pinned version, a MONOLITH
+update or ./install.sh keeps the newer one. Reinstalls the same version when its install steps never ran."""
+import json, os, subprocess, sys
+
+prefix = sys.argv[1] if len(sys.argv) > 1 else "/opt/monolith"
+pinned = json.load(open(os.path.join(prefix, "harness", "plugins.json")))["dsh_version"]
+try:
+    inst = json.load(open(os.path.join(prefix, "node", "lib", "node_modules", "@deepseek-ai", "dsh", "package.json")))["version"]
+except (OSError, ValueError, KeyError):
+    print(pinned)
+    sys.exit(0)
+try:
+    marker = open(os.path.join(prefix, "node", ".monolith-dsh")).read().split()
+except OSError:
+    marker = []
+semver = os.path.join(prefix, "node", "lib", "node_modules", "npm", "node_modules", "semver")
+older = subprocess.run([os.path.join(prefix, "node", "bin", "node"), "-e",
+                        "const s=require(process.argv[1]);process.exit(s.lt(process.argv[2],process.argv[3],{includePrerelease:true})?0:1)",
+                        semver, inst, pinned]).returncode == 0
+if older:
+    print(pinned)
+elif not (marker and marker[0] == inst and marker[-1] == "built"):
+    print(inst)

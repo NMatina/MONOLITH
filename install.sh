@@ -180,7 +180,7 @@ for d in bin dashboard selfdev agent tools voice harness; do
 done
 sudo cp "$ROOT/VERSION" "$PREFIX/VERSION"
 sudo chown -R root:root "$PREFIX"; sudo chmod -R go-w "$PREFIX"
-sudo chmod 755 "$PREFIX"/bin/* "$PREFIX"/tools/* "$PREFIX"/selfdev/*.py "$PREFIX"/agent/*.py "$PREFIX"/dashboard/*.py "$PREFIX"/harness/monolith-harness
+sudo chmod 755 "$PREFIX"/bin/* "$PREFIX"/tools/* "$PREFIX"/selfdev/*.py "$PREFIX"/agent/*.py "$PREFIX"/dashboard/*.py "$PREFIX"/harness/monolith-harness "$PREFIX"/harness/dsh-want
 sudo install -o root -g root -m 755 "$ROOT/bin/monolith-deploy" /usr/local/sbin/monolith-deploy
 sudo install -o root -g root -m 755 "$ROOT/bin/monolith-update" /usr/local/sbin/monolith-update
 for t in downloads kiwix-get kiwix-progress kiwix-promote kiwix-resume kiwix-status monolith-backup-status; do
@@ -227,12 +227,15 @@ if [ "$WANT_HARNESS" = 1 ]; then
         if [ -x "$PREFIX/node/bin/node" ]; then
             # DSH's terminal and process helpers need their install steps (newer npm skips them unless allowed)
             DSH_SCRIPTS="@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs"
-            if [ "$(cat "$PREFIX/node/.monolith-dsh" 2>/dev/null)" != "$DSH_V $PNPM_V built" ]; then
+            # never moves DSH backwards (the harness updater may have moved it past the pinned version)
+            WANT=$(python3 "$PREFIX/harness/dsh-want" "$PREFIX")
+            if [ -n "$WANT" ] || [ "$("$PREFIX/node/bin/pnpm" -v 2>/dev/null)" != "$PNPM_V" ]; then
+                WANT=${WANT:-$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$PREFIX/node/lib/node_modules/@deepseek-ai/dsh/package.json" 2>/dev/null || echo "$DSH_V")}
                 sudo env PATH="$PREFIX/node/bin:/usr/bin:/bin" NO_UPDATE_NOTIFIER=1 npm_config_fund=false npm_config_audit=false \
                     npm_config_update_notifier=false "$PREFIX/node/bin/npm" install -g --prefix "$PREFIX/node" --loglevel=error \
-                    --allow-scripts="$DSH_SCRIPTS" "@deepseek-ai/dsh@$DSH_V" "pnpm@$PNPM_V" >/dev/null \
-                    && echo "$DSH_V $PNPM_V built" | sudo tee "$PREFIX/node/.monolith-dsh" >/dev/null \
-                    && ok "DSH $DSH_V and pnpm $PNPM_V" || warn "DSH did not install (see the error above)"
+                    --allow-scripts="$DSH_SCRIPTS" "@deepseek-ai/dsh@$WANT" "pnpm@$PNPM_V" >/dev/null \
+                    && echo "$WANT built" | sudo tee "$PREFIX/node/.monolith-dsh" >/dev/null \
+                    && ok "DSH $WANT and pnpm $PNPM_V" || warn "DSH did not install (see the error above)"
             fi
             sudo chown -R root:root "$PREFIX/node"; sudo chmod -R go-w "$PREFIX/node"
             mkdir -p "$DATA/state/harness"

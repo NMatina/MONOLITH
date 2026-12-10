@@ -7,6 +7,7 @@
 - **Risk badges** (runs code while installing, talks to the internet, runs shell commands, deny-listed); risky ones ask before installing.
 - **Context cost.** A small relay between DSH and the brain measures how many tokens DSH sends with every message and what each plugin adds.
 - **Your own thumbs and notes** on every extension.
+- **Open DSH works from http://monolith.** DSH's sign-in cookie only survives a same-site arrival, so DSH now opens under the same name as the dashboard.
 
 ## 2.1 (2026-12-10)
 

@@ -443,7 +443,8 @@ def run():
         pass
     relay(sorted(b for b in applied["bundles"] if b not in BASE_BUNDLES))
     p = subprocess.Popen([DSH, "web", "--no-open", "--host", "127.0.0.1", "--port", str(PORT),
-                          "--trusted-host", "monolith", "--trusted-host", "monolith:%d" % PORT],
+                          "--trusted-host", "monolith", "--trusted-host", "monolith:%d" % PORT,
+                          "--trusted-host", "localhost:%d" % PORT],
                          env=dsh_env(), cwd=HOME, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
     for line in p.stdout:
         sys.stdout.write(line)

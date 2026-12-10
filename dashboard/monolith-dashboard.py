@@ -1795,7 +1795,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock" style="display:none"></iframe>
 <div style="display:flex;gap:.4em;margin-top:.4em"><input id=art-in placeholder="type input for the running program — Enter sends" onkeydown="if(event.key==='Enter')artInput()"><button onclick="artInput()">send</button></div></div></div></div></div>
 <div class=pane id=pane-harness><div class=addwrap><div class=addhead><b>🛠 Harness</b>
-<span class=hsw><button id=hv-inst class=act onclick="hView('inst')">Installed</button><button id=hv-store onclick="hView('store')">🧩 Add extensions</button></span>
+<span class=hsw><button id=hv-inst class=act onclick="hView('inst')">Installed</button><button id=hv-store onclick="hView('store')" style="font-weight:bold;color:#3fb950">🧩 ADD EXTENSIONS</button></span>
 <span class=g id=h-sub>loading…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=h-on style="flex:none;width:auto" onchange="hSet('harness',this.checked)"> Harness on</label>
 <button onclick="window.open('/harness/open','_blank')">Open DSH ↗</button></div>
@@ -6583,7 +6583,12 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(harness_detail(parse_qs(u.query).get("name", [""])[0])))
         if u.path == "/harness/open":
             link = harness_url()
-            if not link.startswith("http://127.0.0.1:"):
+            # DSH's sign-in cookie is SameSite=Strict: it only survives arriving from the same site.
+            # So open DSH under the same name the dashboard was opened with (monolith, localhost or 127.0.0.1).
+            here = (self.headers.get("Host") or "").lower().split(":")[0]
+            if link.startswith("http://127.0.0.1:") and here in ("monolith", "localhost"):
+                link = "http://" + here + link[len("http://127.0.0.1"):]
+            if not re.match(r"http://(127\.0\.0\.1|monolith|localhost):", link):
                 return self.send("<p style='font:16px sans-serif'>DSH is not running yet. Give it a minute after a restart, "
                                  "and check the Harness tab says running.</p>", "text/html; charset=utf-8")
             self.send_response(302)

@@ -7,6 +7,8 @@
 - **Risk badges** (runs code while installing, talks to the internet, runs shell commands, deny-listed); risky ones ask before installing.
 - **Context cost.** A small relay between DSH and the brain measures how many tokens DSH sends with every message and what each plugin adds.
 - **Your own thumbs and notes** on every extension.
+- **One chat app.** Pick DeepSeek Harness or Open WebUI in the Harness tab; the 🤖 MONOLITH tab shows that one and the other is stopped (and stays stopped after a reboot).
+- Bottom menu centered; music player separate, smaller, bottom right.
 - **Open DSH works from http://monolith.** DSH's sign-in cookie only survives a same-site arrival, so DSH now opens under the same name as the dashboard.
 
 ## 2.1 (2026-12-10)

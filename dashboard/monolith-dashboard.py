@@ -74,6 +74,58 @@ def harness_url():
         return ""
 
 
+def chat_mode():
+    """Which app the MONOLITH chat tab shows: "dsh" (DeepSeek Harness) or "openwebui". Only that one runs."""
+    try:
+        with open(os.path.join(DATA, "state", "harness", "state.json"), encoding="utf-8") as f:
+            m = json.load(f).get("chat")
+    except (OSError, ValueError):
+        m = None
+    return m if m in ("dsh", "openwebui") else "openwebui"
+
+
+def chat_url():
+    return "/harness/open" if chat_mode() == "dsh" else AI_URL
+
+
+def owui_container():
+    item = next((i["name"] for i in ADDONS.get("items", []) if i["kind"] == "docker" and "open-webui" in (i.get("version") or "") + i["name"]), None)
+    if item:
+        return item
+    try:
+        out = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}} {{.Image}}"], capture_output=True, text=True, timeout=15).stdout
+        return next((l.split()[0] for l in out.splitlines() if "open-webui" in l), "open-webui")
+    except (OSError, subprocess.TimeoutExpired):
+        return "open-webui"
+
+
+def chat_switch(body):
+    which = body.get("which")
+    if which not in ("dsh", "openwebui"):
+        return {"msg": "pick dsh or openwebui"}
+    r = subprocess.run(harness_cmd("chat", which), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30,
+                       env={**os.environ, "HOME": HOME})
+    if r.returncode:
+        return {"msg": "could not switch: " + (r.stderr or r.stdout).strip()[-300:]}
+    owui = owui_container()
+
+    def q(cmd):
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+
+    def work():
+        if which == "dsh":
+            q(["systemctl", "enable", "--now", "monolith-harness"])
+            q(["docker", "update", "--restart=no", owui])   # stays off after a reboot too
+            q(["docker", "stop", owui])
+        else:
+            q(["docker", "update", "--restart=unless-stopped", owui])
+            q(["docker", "start", owui])
+            q(["systemctl", "disable", "--now", "monolith-harness"])
+    threading.Thread(target=work, daemon=True).start()
+    return {"msg": "Switching the chat to " + ("DeepSeek Harness" if which == "dsh" else "Open WebUI") +
+            ". The other one stops. Give it about 30 seconds.", "chat": which}
+
+
 # ---- extension store (catalog built nightly by monolith-harness catalog)
 HSTORE = {"mtime": 0, "data": None, "readme": {}}
 H_NAME_RE = re.compile(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$")
@@ -1298,8 +1350,8 @@ def sample():
             "gut_count": gut_count, "gut_bytes": gut_bytes,
             "gut_running": cached("grab", 5, lambda: running("grab.sh")), "gut_exists": os.path.exists(f"{GUTEN}/grab.sh"),
             "time": time.strftime("%H:%M:%S"), "sys": sysinfo(), "disk": DISK,
-            "links": {"library": LIBRARY_URL, "ai": AI_URL}, "version": VERSION,
-            "svc": cached("svc", 4, lambda: {"ai": port_up(AI_URL), "lib": port_up(LIBRARY_URL)}), "libcats": LIBCATS, "queue": list(LIB_QUEUE), "logdir": LOG_DIR.replace(HOME, "~"),
+            "links": {"library": LIBRARY_URL, "ai": chat_url()}, "chat": chat_mode(), "version": VERSION,
+            "svc": cached("svc", 4, lambda: {"ai": port_up("http://127.0.0.1:%d" % int(os.environ.get("MONOLITH_HARNESS_PORT") or 3080)) if chat_mode() == "dsh" else port_up(AI_URL), "lib": port_up(LIBRARY_URL)}), "libcats": LIBCATS, "queue": list(LIB_QUEUE), "logdir": LOG_DIR.replace(HOME, "~"),
         }
 
 
@@ -1482,6 +1534,7 @@ border:var(--bw,1px) solid rgba(120,200,255,.35);border-radius:calc(16px*var(--r
 .freq div{border-radius:calc(5px*var(--rk,1));padding:.35em .2em;text-align:center;font-size:.78em;color:#fff;text-shadow:0 0 4px #000;transition:background .8s}
 .kv{display:grid;grid-template-columns:1fr auto;gap:.15em .8em;font-size:.9em}.kv b{color:#e6edf3;text-align:right}
 .ok{color:#3fb950}.warnc{color:#d29922}
+.hchat{display:flex;gap:.7em;align-items:center;flex-wrap:wrap;padding:.6em .8em;border:1px solid #1f6feb;border-radius:8px;background:rgba(31,111,235,.08)}.hchat b{color:#58d6ff;letter-spacing:.12em}.hchat button{background:#161b22;border:1px solid #30363d;color:#8b949e;border-radius:6px;padding:.4em 1em;cursor:pointer;font-weight:bold}.hchat button.act{color:#fff;border-color:#3fb950;background:rgba(63,185,80,.18);box-shadow:0 0 10px rgba(63,185,80,.3)}
 .hsw{display:inline-flex;gap:0}.hsw button{background:#161b22;border:1px solid #30363d;color:#8b949e;padding:.3em .9em;cursor:pointer}.hsw button:first-child{border-radius:6px 0 0 6px}.hsw button:last-child{border-radius:0 6px 6px 0}.hsw button.act{color:#e6edf3;border-color:#58d6ff;background:rgba(88,214,255,.12)}
 .hcost{padding:.5em .8em;border:1px solid #30363d;border-radius:8px;background:rgba(88,214,255,.05)}.hcost .bar{height:8px;background:#21262d;border-radius:4px;overflow:hidden;margin-top:.4em}.hcost .bar i{display:block;height:100%;background:linear-gradient(90deg,#58d6ff,#a371f7)}
 .hbar{display:flex;gap:.6em;align-items:center;flex-wrap:wrap}.hbar input{flex:1 1 22em;background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:.45em .7em}.hbar select{background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:.4em}
@@ -1800,6 +1853,8 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <span class=g id=h-sub>loading…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=h-on style="flex:none;width:auto" onchange="hSet('harness',this.checked)"> Harness on</label>
 <button onclick="window.open('/harness/open','_blank')">Open DSH ↗</button></div>
+<div class=hchat><b>CHAT APP</b><span class=g>the 🤖 MONOLITH tab shows one, the other is stopped:</span>
+<button id=hc-dsh onclick="hChat('dsh')">🐋 DeepSeek Harness</button><button id=hc-openwebui onclick="hChat('openwebui')">💬 Open WebUI</button><span class=g id=hc-note></span></div>
 <div id=h-inst style="display:flex;flex-direction:column;gap:.6em;min-height:0;flex:1">
 <div class=hcost id=h-cost></div>
 <div style="display:flex;gap:.6em;align-items:center"><span class=g>DeepSeek Harness (DSH) running on your MONOLITH brain. Tick a plugin to switch it on or off. DSH restarts by itself, which takes about 30 seconds.</span><span style="margin-left:auto"></span><button onclick="hAll(true)">All on</button><button onclick="hAll(false)">All off</button></div>
@@ -1847,7 +1902,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=libsec id=ls-gen><div class=lgtop><b id=lg-h></b><span id=lg-n></span><input id=lg-q placeholder="filter…" oninput="lgRender()" autocomplete=off spellcheck=false><button onclick="document.getElementById('lg-up').click()">＋ Add files</button><input type=file id=lg-up multiple hidden onchange="lgSend(this.files);this.value=''"></div>
 <div id=lg-list ondragover="event.preventDefault()" ondrop="event.preventDefault();lgSend(event.dataTransfer.files)"></div>
 <div id=lg-view><div class=lgvbar><button onclick="lgClose()">‹ Back to the shelf</button><b id=lg-vt></b><a id=lg-vo target=_blank>open in its own tab ↗</a></div><div id=lg-vbody></div></div></div></div>
-<div class=pane id=pane-ai><div class=svcdown id=sd-ai><div><div class=sdi>🤖</div><b>AI Chat is not answering</b><p>Nothing is listening on <code>localhost:8080</code>, so there is nothing to show yet. The chat app (Open WebUI, usually a Docker container) is probably stopped or still starting. Start it from the Add-ons tab; this page loads by itself as soon as it answers.</p><button onclick="tab('add')">🧩 Open Add-ons</button> <button onclick="svcRetry('ai')">↻ Try again</button></div></div><iframe id=f-ai data-src="http://localhost:8080" allow="clipboard-read; clipboard-write; microphone; camera"></iframe></div>
+<div class=pane id=pane-ai><div class=svcdown id=sd-ai><div><div class=sdi>🤖</div><b>The chat is not answering yet</b><p>The chat app you picked in the Harness tab (DeepSeek Harness or Open WebUI) is stopped or still starting. Right after switching, give it about 30 seconds; this page loads by itself as soon as it answers.</p><button onclick="tab('harness')">🛠 Harness tab</button> <button onclick="svcRetry('ai')">↻ Try again</button></div></div><iframe id=f-ai data-src="http://localhost:8080" allow="clipboard-read; clipboard-write; microphone; camera"></iframe></div>
 <div class=pane id=pane-models><div class=mdl-wrap>
 <div class=mdl-head><b>🧬 MODEL LIBRARY</b><span class=g id=mdl-sub>loading installed models…</span>
 <span style="margin-left:auto"></span>
@@ -1914,12 +1969,17 @@ try{localStorage.setItem('mono-hview',v)}catch(e){}if(v==='store'&&!HS.items.len
 function hTok(n){return n==null?'?':n>=1000?(n/1000).toFixed(1)+'K':String(n)}
 async function hLoad(){const el=document.getElementById('h-list');try{const s=await fetch('/harness/state').then(r=>r.json());HSTATE=s;
 document.getElementById('h-on').checked=!!s.enabled;
+for(const k of ['dsh','openwebui'])document.getElementById('hc-'+k).classList.toggle('act',s.chat===k);
+document.getElementById('hc-note').textContent=s.chat==='dsh'?'DeepSeek Harness is your chat. Open WebUI is stopped.':'Open WebUI is your chat. DeepSeek Harness is stopped.';
 const on=s.plugins.filter(p=>p.on).length;document.getElementById('h-sub').textContent=!s.installed?'not installed yet: run ./install.sh':(!s.enabled?'switched off':(s.service==='active'?'running':'starting… ('+s.service+')')+' · '+on+' of '+s.plugins.length+' plugins on · DSH '+s.dsh_version);
 let est=s.base_cost||0;for(const p of s.plugins)if(p.on&&p.cost)est+=p.cost;const used=s.overhead||est,ctx=s.context||16384,pct=Math.min(100,Math.round(used*100/ctx));
 document.getElementById('h-cost').innerHTML=`<b>DSH sends ${s.overhead?'':'about '}${hTok(used)} tokens with every message</b> before your own words: its instructions plus the tools of the plugins that are on. That is <b>${pct}%</b> of your ${hTok(ctx)} context.${s.overhead?' <span class=g>(measured '+esc(s.overhead_at||'')+')</span>':' <span class=g>(estimate until your first DSH chat measures it)</span>'}<div class=bar><i style="width:${pct}%"></i></div>`;
 const j=s.job;if(j&&j.status==='running'&&Date.now()/1000-j.at<900){document.getElementById('h-sub').textContent+=' · '+j.action+'ing '+j.name+'…';clearTimeout(HJOB);HJOB=setTimeout(hLoad,3000)}
 el.innerHTML=s.plugins.map(p=>`<label style="display:flex;gap:.8em;align-items:flex-start;padding:.7em .4em;border-bottom:1px solid #ffffff14;cursor:pointer"><input type=checkbox style="flex:none;width:auto;margin-top:.25em" ${p.on?'checked':''} onchange="hSet('${jq(p.id)}',this.checked)"><span style="flex:1"><b>${esc(p.title)}</b> <span class=g>${esc(p.version||'')}</span>${p.installed?'':' <span class=bad>(not installed)</span>'}${p.model_route?' <span class=g>· required for the local model</span>':''}${p.extra?' <span class="hb info">added from the store</span>':''}<br><span class=g>${esc(p.why)}</span></span><span class=g style="flex:none;text-align:right;min-width:8em">${p.cost==null?'cost measured<br>after first chat':(p.cost?'≈'+hTok(p.cost)+' tokens':'0 tokens')+'<br>per message'}${p.extra?`<br><button style="margin-top:.3em" onclick="event.preventDefault();hExt({action:'remove',name:'${jq(p.name)}'})">Remove</button>`:''}</span></label>`).join('')}
 catch(e){el.textContent='could not read the harness state: '+e}}
+async function hChat(which){if(HSTATE&&HSTATE.chat===which){toast('Already your chat app');return}
+const r=await fetch('/harness/chat',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify({which})}).then(r=>r.json());toast(r.msg);
+setTimeout(hLoad,1500);setTimeout(()=>{const fa=document.getElementById('f-ai');if(fa){fa.dataset.src=which==='dsh'?'/harness/open':'';}if(typeof go==='function')go()},4000)}
 async function hSet(id,on){if(id==='qwen'&&!on&&!confirm('Without this plugin DSH has no local model. Switch it off anyway?')){hLoad();return}toast(await post('/harness/set',{id,on}));setTimeout(hLoad,1500)}
 async function hAll(on){toast(await post('/harness/set',{id:'all',on}));setTimeout(hLoad,1500)}
 const HCOMPAT={yes:['ok','✓ Works with your DSH'],warn:['warn','⚠ Reported failing'],untested:['','? Untested'],no:['bad','✕ Not compatible'],unknown:['','? Unknown']};
@@ -1986,7 +2046,7 @@ async function go(){if(document.hidden)return;try{
 const d=await fetch('/api').then(r=>r.json());const e=d.extra;
 if(GO_N++%2===0)try{renderDL(d)}catch(_){}
 {const q=e.queue||[],ql=document.getElementById('qline');if(ql)ql.textContent=q.length?'queue: '+q.map(k=>k.split(':')[1].split('_')[0]).join(' → '):''}
-if(e.links){document.getElementById('lib').href=e.links.library;document.getElementById('ai').href=e.links.ai;const fa=document.getElementById('f-ai');if(fa&&!fa.src)fa.dataset.src=e.links.ai}
+if(e.links){document.getElementById('lib').href=e.links.library;document.getElementById('ai').href=e.links.ai;const fa=document.getElementById('f-ai');if(fa&&fa.dataset.src!==e.links.ai){fa.dataset.src=e.links.ai;if(fa.src)fa.src=e.links.ai}}
 if(e.svc)svcShow(e.svc);
 const act=d.items.filter(i=>i.active),sp=act.reduce((a,i)=>a+i.rate,0),nf=d.items.filter(i=>i.fail).length;
 document.getElementById('logo').title=(e.version||'v?')+'  ·  '+e.time+'  ·  '+act.length+' downloads active  ·  eco '+ECO.mode;document.getElementById('sub').innerHTML=(e.version||'v?')+'  ·  '+e.time+'  ·  '+act.length+' active  ·  '+gb(sp)+'/s total'+(nf?'  ·  <span class=bad>'+nf+' FAILED</span>':'')+'  ·  refreshes every second';
@@ -6727,6 +6787,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps({"msg": "send a complete JSON object"}), code=400)
         if u == "/harness/set":
             return self.send(json.dumps(harness_set(body)))
+        if u == "/harness/chat":
+            return self.send(json.dumps(chat_switch(body)))
         if u == "/harness/ext":
             return self.send(json.dumps(harness_ext(body)))
         if u in ("/music/browser/claim", "/music/browser/poll", "/music/browser/ack", "/music/browser/leave"):

@@ -100,7 +100,9 @@ Installed and on by default, each pinned to an exact version that was read befor
 
 DSH-ops, Qwen local QoL (connects DSH to the brain), Auto-continue, DSH-pocket (phone), Planning with files, Free search, Rewind, Claude style, Better sidebar, Prompt rewriter, Skills manager, Archive manager.
 
-Switch them in the **Harness** tab or with `monolith harness plugin <id> on|off`. DSH restarts by itself. DSH's own telemetry is switched off. `./install.sh --no-harness` skips all of it.
+Switch them in the **Harness** tab or with `monolith harness plugin <id> on|off`. DSH restarts by itself.
+
+**Add extensions** (Harness tab) browses every public DSH plugin directory at once ([dshworks](https://github.com/dshworks/awesome-dsh-plugins), [dsh-suite](https://github.com/whyihaveyou/dsh-suite), [dsh-plugin-shop](https://github.com/LivXue/dsh-plugin-shop)), checks each plugin's declared DSH range against the DSH you run, and shows only the ones that fit unless you ask for more. Each card shows stars, last update, risk flags and screenshots from its README; the Installed list shows what each plugin costs in tokens per message, measured on your machine. Also `monolith-harness add <name>` / `remove <name>`. DSH's own telemetry is switched off. `./install.sh --no-harness` skips all of it.
 
 ## How self-improvement stays safe
 

@@ -15,7 +15,9 @@ jobs:
       - name: Shell scripts
         run: shellcheck -S warning install.sh uninstall.sh purge.sh bin/monolith bin/monolith-brain bin/monolith-deploy tools/downloads tools/kiwix-get tools/kiwix-promote tools/kiwix-resume tools/kiwix-status
       - name: Dashboard JavaScript parses
-        run: node -e "new Function(require('fs').readFileSync('dashboard/ui/mono-dock.js','utf8'))"
+        run: |
+          node -e "new Function(require('fs').readFileSync('dashboard/ui/mono-dock.js','utf8'))"
+          node --check harness/catalog.mjs
       - name: Self-improvement and agent tests
         run: bash tests/test_selfdev.sh
       - name: Harness manager tests

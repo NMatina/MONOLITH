@@ -3,25 +3,32 @@
 
 Runs as the MONOLITH user. The dashboard's Harness tab and `monolith harness` both call it.
 
-  monolith-harness setup            install DSH plugins from the catalog, then apply
-  monolith-harness apply            write the plugin selection and brain address into the DSH profile
-  monolith-harness state            print the current state as JSON
-  monolith-harness set ID on|off    switch one plugin (ID "all" switches every plugin, "harness" the whole harness)
-  monolith-harness url              print the DSH web address with its sign-in token
-  monolith-harness run              start DSH web (the monolith-harness service runs this)
+  monolith-harness setup              install the built-in plugins, then apply
+  monolith-harness apply              write the plugin selection and brain address into the DSH profile
+  monolith-harness state              print the current state as JSON
+  monolith-harness set ID on|off      switch one plugin (ID "all" switches every plugin, "harness" the whole harness)
+  monolith-harness add NAME[@VER]     install an extension from the catalog (exact version) and switch it on
+  monolith-harness remove NAME        uninstall an extension you added
+  monolith-harness rate NAME up|down|clear [NOTE]   your own thumbs and note
+  monolith-harness catalog            refresh the extension catalog (all public DSH plugin directories)
+  monolith-harness url                print the DSH web address with its sign-in token
+  monolith-harness run                start DSH web (the monolith-harness service runs this)
 """
-import json, os, re, subprocess, sys, tempfile
+import json, os, re, subprocess, sys, tempfile, threading, time
 
 HOME = os.path.expanduser("~")
 CONF = "/etc/monolith/monolith.conf"
 PREFIX = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-CATALOG = os.path.join(PREFIX, "harness", "plugins.json")
+BUILTIN = os.path.join(PREFIX, "harness", "plugins.json")
 NODE_BIN = os.path.join(PREFIX, "node", "bin")
 DSH = os.path.join(NODE_BIN, "dsh")
+DSH_PKG = os.path.join(PREFIX, "node", "lib", "node_modules", "@deepseek-ai", "dsh")
 DSH_HOME = os.path.join(HOME, ".dsh")
 PROFILE = os.path.join(DSH_HOME, "profiles", "web")
 BASE_BUNDLES = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"]
 BEGIN, END = "# >>> MONOLITH managed (monolith-harness apply rewrites this block)", "# <<< MONOLITH managed"
+NAME_RE = re.compile(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$")
+VER_RE = re.compile(r"^[0-9A-Za-z.+-]{1,64}$")
 
 
 def read_env(path):
@@ -41,12 +48,21 @@ DATA = CFG.get("MONO_DATA") or os.path.join(HOME, "monolith")
 STATE_DIR = os.path.join(DATA, "state", "harness")
 STATE = os.path.join(STATE_DIR, "state.json")
 URL_FILE = os.path.join(STATE_DIR, "url")
+JOB = os.path.join(STATE_DIR, "job.json")
+RATINGS = os.path.join(STATE_DIR, "ratings.json")
+COSTS = os.path.join(STATE_DIR, "costs.json")
+STORE = os.path.join(STATE_DIR, "catalog.json")
+STORE_CACHE = os.path.join(STATE_DIR, "npm-cache.json")
 PORT = int(CFG.get("MONOLITH_HARNESS_PORT") or 3080)
+PROXY_PORT = int(CFG.get("MONOLITH_HARNESS_PROXY_PORT") or 18079)
 
 
-def catalog():
-    with open(CATALOG, encoding="utf-8") as f:
-        return json.load(f)
+def read_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
 
 
 def write_atomic(path, text, mode=0o644):
@@ -59,15 +75,19 @@ def write_atomic(path, text, mode=0o644):
 
 
 def load_state():
-    cat = catalog()
-    try:
-        st = json.load(open(STATE, encoding="utf-8"))
-    except (OSError, ValueError):
-        st = {}
+    """State plus the full plugin list: the built-in catalog, then extensions you added."""
+    cat = read_json(BUILTIN, {"plugins": []})
+    st = read_json(STATE, {})
     st.setdefault("enabled", True)
     plugins = st.setdefault("plugins", {})
+    extras = st.setdefault("extras", {})
     for p in cat["plugins"]:
         plugins.setdefault(p["id"], bool(p.get("default", True)))
+    for name, x in extras.items():
+        cat["plugins"].append({"id": name, "package": name, "spec": "%s@%s" % (name, x.get("version", "latest")),
+                               "title": x.get("title") or name, "why": x.get("why") or "", "extra": True,
+                               "version": x.get("version", ""), "repo": x.get("repo", ""), "cost": None})
+        plugins.setdefault(name, True)
     return st, cat
 
 
@@ -78,8 +98,8 @@ def save_state(st):
 def brain():
     env = read_env(os.path.join(HOME, ".config", "monolith", "monolith.env"))
     url = (CFG.get("MONOLITH_BRAIN_URL") or "http://127.0.0.1:%s" % (env.get("MONOLITH_PORT") or "18080")).rstrip("/")
-    if not url.endswith("/v1"):
-        url += "/v1"
+    if url.endswith("/v1"):
+        url = url[:-3]
     ctx = env.get("MONOLITH_CTX") or "16384"
     return url, env.get("MONOLITH_ALIAS") or "qwen4", int(ctx) if ctx.isdigit() else 16384
 
@@ -92,10 +112,12 @@ def dsh_env():
 
 
 def profile_pkg():
-    try:
-        return json.load(open(os.path.join(PROFILE, "package.json"), encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    return read_json(os.path.join(PROFILE, "package.json"), None)
+
+
+def dsh_plugin(*args, timeout=900):
+    return subprocess.run([DSH, "plugin", "--profile", "web", *args], env=dsh_env(), cwd=HOME,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
 
 
 def setup():
@@ -108,8 +130,7 @@ def setup():
             print("  ok   %s" % p["title"])
             continue
         print("  add  %s (%s)" % (p["title"], p["spec"]), flush=True)
-        r = subprocess.run([DSH, "plugin", "--profile", "web", "add", p["spec"]], env=dsh_env(), cwd=HOME,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900)
+        r = dsh_plugin("add", p["spec"])
         if r.returncode:
             print("  !!   %s failed to install:\n%s" % (p["title"], r.stdout[-1500:]))
     apply(st, cat)
@@ -134,12 +155,13 @@ def apply(st=None, cat=None):
     prof["bundles"] = bundles
     write_atomic(os.path.join(PROFILE, "package.json"), json.dumps(pkg, indent=2) + "\n")
 
-    # The brain address goes in the profile patch. A row may only be named while its plugin is on.
-    url, alias, ctx = brain()
+    # DSH reaches the brain through MONOLITH's measuring relay (see Relay below).
+    # A plugin row may only be named while its plugin is on.
+    _, alias, ctx = brain()
     block = [BEGIN]
     qwen_on = any(p.get("model_route") and p["package"] in bundles for p in cat["plugins"])
     if qwen_on:
-        block += ["- id: qwen38", "  config:", "    dialect: llamacpp", "    baseURL: %s" % url,
+        block += ["- id: qwen38", "  config:", "    dialect: llamacpp", "    baseURL: http://127.0.0.1:%d/v1" % PROXY_PORT,
                   "    model: %s" % alias, "    displayName: MONOLITH %s" % alias, "    contextWindow: %d" % ctx,
                   "- id: agent-default-model", "  config:", "    provider: qwen38", "    model: %s" % alias]
     block.append(END)
@@ -168,11 +190,26 @@ def state():
     st, cat = load_state()
     pkg = profile_pkg() or {}
     deps, sel = pkg.get("dependencies", {}), pkg.get("dsh", {}).get("profile", {}).get("bundles", [])
+    costs = read_json(COSTS, {})
+    measured = costs.get("plugin", {})
+    store = read_json(STORE + ".meta", {})
+    plugins = []
+    for p in cat["plugins"]:
+        c = measured.get(p["package"], p.get("cost"))
+        plugins.append({"id": p["id"], "name": p["package"], "title": p["title"], "why": p["why"],
+                        "on": st["plugins"][p["id"]], "installed": p["package"] in deps, "running": p["package"] in sel,
+                        "model_route": bool(p.get("model_route")), "extra": bool(p.get("extra")),
+                        "version": p.get("version") or re.split(r"[@#]", p["spec"])[-1], "cost": c,
+                        "cost_measured": p["package"] in measured})
+    _, _, ctx = brain()
     return {"enabled": st["enabled"], "installed": os.access(DSH, os.X_OK) and bool(pkg), "port": PORT,
-            "dsh_version": cat["dsh_version"], "has_url": bool(url()),
-            "plugins": [{"id": p["id"], "title": p["title"], "why": p["why"], "on": st["plugins"][p["id"]],
-                         "installed": p["package"] in deps, "running": p["package"] in sel,
-                         "model_route": bool(p.get("model_route"))} for p in cat["plugins"]]}
+            "dsh_version": installed_dsh() or cat.get("dsh_version", "?"), "has_url": bool(url()), "context": ctx,
+            "overhead": costs.get("current"), "overhead_at": costs.get("current_at"), "base_cost": cat.get("base_cost"),
+            "job": read_json(JOB, None), "ratings": read_json(RATINGS, {}), "catalog": store, "plugins": plugins}
+
+
+def installed_dsh():
+    return (read_json(os.path.join(DSH_PKG, "package.json"), {}) or {}).get("version")
 
 
 def set_(ident, value):
@@ -194,6 +231,203 @@ def set_(ident, value):
         apply(st, cat)
 
 
+# ---------------------------------------------------------------- extensions
+def job(action, name, status, log=""):
+    write_atomic(JOB, json.dumps({"action": action, "name": name, "status": status, "log": log[-4000:],
+                                  "at": time.time()}) + "\n")
+
+
+def store_item(name):
+    for it in read_json(STORE, {}).get("items", []):
+        if it["name"] == name:
+            return it
+    return None
+
+
+def add(spec):
+    at = spec.rfind("@")
+    name, ver = (spec[:at], spec[at + 1:]) if at > 0 else (spec, "")
+    if not NAME_RE.match(name) or (ver and not VER_RE.match(ver)):
+        sys.exit("not a valid package name: %r" % spec)
+    st, cat = load_state()
+    if any(p["package"] == name and not p.get("extra") for p in cat["plugins"]):
+        sys.exit("%s is one of MONOLITH's built-in plugins: switch it on instead" % name)
+    it = store_item(name) or {}
+    if it.get("banned"):
+        sys.exit("%s is on the plugin shop's deny list: %s" % (name, ", ".join(it.get("risk", []))))
+    ver = ver or it.get("version") or ""
+    if not ver:
+        r = subprocess.run([os.path.join(NODE_BIN, "npm"), "view", name, "version"], env=dsh_env(),
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=60)
+        ver = r.stdout.strip()
+    if not VER_RE.match(ver or ""):
+        sys.exit("could not find a published version of %s" % name)
+    job("add", name, "running", "installing %s@%s" % (name, ver))
+    r = dsh_plugin("add", "%s@%s" % (name, ver))
+    if r.returncode:
+        job("add", name, "error", r.stdout)
+        sys.exit("DSH refused %s@%s:\n%s" % (name, ver, r.stdout[-2000:]))
+    st["extras"][name] = {"version": ver, "title": it.get("title") or name, "why": it.get("desc") or "",
+                          "repo": it.get("repo", ""), "added": time.strftime("%Y-%m-%d")}
+    st["plugins"][name] = True
+    save_state(st)
+    apply()
+    job("add", name, "ok", r.stdout)
+    print("added %s@%s" % (name, ver))
+
+
+def remove(name):
+    st, _ = load_state()
+    if name not in st["extras"]:
+        sys.exit("%s was not added from the store (built-in plugins can only be switched off)" % name)
+    job("remove", name, "running", "removing %s" % name)
+    st["plugins"].pop(name, None)
+    st["extras"].pop(name, None)
+    save_state(st)
+    apply()
+    r = dsh_plugin("remove", name)
+    job("remove", name, "ok" if r.returncode == 0 else "error", r.stdout)
+    print("removed %s" % name)
+
+
+def rate(name, vote, note=""):
+    if not NAME_RE.match(name) or vote not in ("up", "down", "clear"):
+        sys.exit("usage: rate NAME up|down|clear [NOTE]")
+    r = read_json(RATINGS, {})
+    if vote == "clear":
+        r.pop(name, None)
+    else:
+        r[name] = {"vote": 1 if vote == "up" else -1, "note": note[:500], "at": time.strftime("%Y-%m-%d")}
+    write_atomic(RATINGS, json.dumps(r, indent=1) + "\n")
+
+
+def refresh_catalog():
+    node = os.path.join(NODE_BIN, "node")
+    if not os.access(node, os.X_OK):
+        sys.exit("Node.js is not installed for MONOLITH. Run ./install.sh")
+    os.makedirs(STATE_DIR, exist_ok=True)
+    write_atomic(STORE + ".meta", json.dumps({"status": "refreshing", "started": time.time()}) + "\n")
+    r = subprocess.run([node, os.path.join(PREFIX, "harness", "catalog.mjs"), "--dsh", DSH_PKG, "--out", STORE,
+                        "--cache", STORE_CACHE], env=dsh_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, timeout=3600)
+    meta = {"status": "ok" if r.returncode == 0 else "error", "finished": time.time(), "log": r.stdout[-1500:]}
+    if r.returncode == 0:
+        d = read_json(STORE, {})
+        meta.update(updated=d.get("updated"), dsh=d.get("dsh"), count=d.get("count"), counts=d.get("counts"))
+    write_atomic(STORE + ".meta", json.dumps(meta) + "\n")
+    print(r.stdout[-1500:])
+    return r.returncode
+
+
+# ---------------------------------------------------------------- measuring relay
+# DSH talks to the brain through this small relay. It passes every request straight through and notes how much
+# DSH sends before the conversation itself starts (its instructions plus tool definitions). That is the
+# per-message price of the plugins that are on; comparing two plugin sets gives each plugin's own price.
+def count_tokens(base, text):
+    import urllib.request
+    try:
+        req = urllib.request.Request(base + "/tokenize", data=json.dumps({"content": text}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return len(json.load(r).get("tokens", [])), True
+    except Exception:
+        return round(len(text) / 4), False
+
+
+def record_overhead(base, body, signature):
+    try:
+        req = json.loads(body)
+    except ValueError:
+        return
+    if not req.get("tools"):
+        return  # small side requests (titles, summaries) carry no tools
+    fixed = json.dumps(req.get("tools"), ensure_ascii=False) + "".join(
+        m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content"))
+        for m in req.get("messages", []) if m.get("role") in ("system", "developer"))
+    costs = read_json(COSTS, {"sets": {}, "plugin": {}})
+    sig = "|".join(signature)
+    if costs.get("sets", {}).get(sig):
+        costs["current"] = costs["sets"][sig]["tokens"]
+    else:
+        n, exact = count_tokens(base, fixed)
+        costs.setdefault("sets", {})[sig] = {"tokens": n, "exact": exact, "at": time.strftime("%Y-%m-%d %H:%M")}
+        costs["current"] = n
+        # any recorded set that differs by exactly one plugin prices that plugin
+        mine = set(signature)
+        for other, rec in costs["sets"].items():
+            o = set(other.split("|")) if other else set()
+            diff = mine ^ o
+            if len(diff) == 1:
+                costs.setdefault("plugin", {})[diff.pop()] = max(0, abs(n - rec["tokens"]))
+    costs["current_at"] = time.strftime("%Y-%m-%d %H:%M")
+    write_atomic(COSTS, json.dumps(costs, indent=1) + "\n")
+
+
+def relay(signature):
+    import http.client
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    base, _, _ = brain()
+    host = re.sub(r"^https?://", "", base).split("/")[0]
+    seen = {"done": False}
+
+    class Relay(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def _pass(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(n) if n else None
+            if body and self.command == "POST" and self.path.endswith("/chat/completions") and not seen["done"]:
+                try:
+                    record_overhead(base, body, signature)
+                    seen["done"] = True
+                except Exception as e:
+                    print("relay: could not measure: %s" % e, flush=True)
+            hdrs = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "content-length",
+                                                                             "transfer-encoding", "keep-alive")}
+            try:
+                c = http.client.HTTPConnection(host, timeout=3600)
+                c.request(self.command, self.path, body=body, headers=hdrs)
+                r = c.getresponse()
+            except OSError as e:
+                msg = json.dumps({"error": {"message": "MONOLITH brain is not answering: %s" % e}}).encode()
+                self.send_response(502)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(msg)))
+                self.end_headers()
+                self.wfile.write(msg)
+                return
+            self.send_response(r.status, r.reason)
+            length = r.getheader("Content-Length")
+            for k, v in r.getheaders():
+                if k.lower() not in ("connection", "transfer-encoding", "keep-alive", "content-length"):
+                    self.send_header(k, v)
+            if length is not None:
+                self.send_header("Content-Length", length)
+                self.end_headers()
+                self.wfile.write(r.read())
+            else:
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                while True:
+                    chunk = r.read1(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+            c.close()
+
+        do_GET = do_POST = do_DELETE = do_PUT = _pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", PROXY_PORT), Relay)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
 def run():
     st, _ = load_state()
     if not st["enabled"]:
@@ -201,13 +435,13 @@ def run():
         return 0
     if profile_pkg() is None:
         setup()
-    else:
-        apply()
+    applied = apply()
     os.makedirs(STATE_DIR, exist_ok=True)
     try:
         os.unlink(URL_FILE)
     except OSError:
         pass
+    relay(sorted(b for b in applied["bundles"] if b not in BASE_BUNDLES))
     p = subprocess.Popen([DSH, "web", "--no-open", "--host", "127.0.0.1", "--port", str(PORT),
                           "--trusted-host", "monolith", "--trusted-host", "monolith:%d" % PORT],
                          env=dsh_env(), cwd=HOME, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
@@ -231,6 +465,14 @@ def main(a):
     elif cmd == "set" and len(a) == 3:
         set_(a[1], a[2])
         print(json.dumps(state()))
+    elif cmd == "add" and len(a) == 2:
+        add(a[1])
+    elif cmd == "remove" and len(a) == 2:
+        remove(a[1])
+    elif cmd == "rate" and len(a) >= 3:
+        rate(a[1], a[2], " ".join(a[3:]))
+    elif cmd == "catalog":
+        sys.exit(refresh_catalog())
     elif cmd == "url":
         print(url() or "DSH has not started yet (it takes about a minute after boot)")
     elif cmd == "run":

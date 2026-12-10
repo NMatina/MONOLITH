@@ -2,31 +2,117 @@
   "dsh_version": "0.2.2-rc.5",
   "node_version": "24.24.0",
   "pnpm_version": "10.34.9",
-  "note": "Every plugin is pinned to an exact version or commit tag and was read before it was added. To move one, change its spec here and run: monolith harness setup",
+  "note": "Every plugin is pinned to an exact version or commit tag and was read before it was added. To move one, change its spec here and run: monolith harness setup. cost = measured tokens each plugin adds to every message (MONOLITH updates these as it measures).",
   "plugins": [
-    {"id": "ops", "package": "dsh-ops", "spec": "dsh-ops@0.5.7", "default": true,
-     "title": "DSH-ops", "why": "Faster, token-efficient replacement tools. The biggest win on a slow card."},
-    {"id": "qwen", "package": "dsh-qwen38-local-qol", "spec": "github:Yunado/dsh-qwen-local-qol#v0.3.10", "default": true, "model_route": true,
-     "title": "Qwen local QoL", "why": "Connects DSH to your MONOLITH brain and gives Qwen a compaction engine that works. Turn this off and DSH has no local model."},
-    {"id": "continue", "package": "dsh-client-auto-continue", "spec": "dsh-client-auto-continue@0.22.0", "default": true,
-     "title": "Auto-continue", "why": "Keeps a long run going when a turn stops without a final answer."},
-    {"id": "pocket", "package": "dsh-pocket", "spec": "dsh-pocket@2.13.3", "default": true,
-     "title": "DSH-pocket (phone)", "why": "Use DSH from your phone on your Wi-Fi, behind a PIN. Internet access stays off unless you switch it on in DSH settings."},
-    {"id": "planning", "package": "dsh-planning-with-files", "spec": "dsh-planning-with-files@1.0.4", "default": true,
-     "title": "Planning with files", "why": "Writes the plan and progress to files, so long unattended runs don't lose the thread."},
-    {"id": "search", "package": "dsh-free-search", "spec": "dsh-free-search@1.0.5", "default": true,
-     "title": "Free search", "why": "Web search and page reading with no API key."},
-    {"id": "rewind", "package": "dsh-rewind-plugin", "spec": "dsh-rewind-plugin@0.26.0", "default": true,
-     "title": "Rewind", "why": "Undo back to an earlier point in a session."},
-    {"id": "style", "package": "dsh-claude-style", "spec": "dsh-claude-style@0.22.9", "default": true,
-     "title": "Claude style", "why": "Claude look with smooth text animation (works on the phone too)."},
-    {"id": "sidebar", "package": "dsh-better-sidebar", "spec": "dsh-better-sidebar@0.33.0", "default": true,
-     "title": "Better sidebar", "why": "Browse and edit files in the sidebar."},
-    {"id": "rewriter", "package": "dsh-prompt-rewriter", "spec": "dsh-prompt-rewriter@1.10.3", "default": true,
-     "title": "Prompt rewriter", "why": "A button that expands a short prompt using the context. Costs extra tokens when you press it."},
-    {"id": "skills", "package": "@michengai/dsh-skills-manager", "spec": "@michengai/dsh-skills-manager@1.5.9", "default": true,
-     "title": "Skills manager", "why": "Find, add and manage skills from settings."},
-    {"id": "archive", "package": "@michengai/dsh-archive-manager", "spec": "@michengai/dsh-archive-manager@1.6.0", "default": true,
-     "title": "Archive manager", "why": "Delete old sessions for good instead of only archiving them."}
-  ]
+    {
+      "id": "ops",
+      "package": "dsh-ops",
+      "spec": "dsh-ops@0.5.7",
+      "default": true,
+      "title": "DSH-ops",
+      "why": "Faster, token-efficient replacement tools. The biggest win on a slow card.",
+      "cost": 1300
+    },
+    {
+      "id": "qwen",
+      "package": "dsh-qwen38-local-qol",
+      "spec": "github:Yunado/dsh-qwen-local-qol#v0.3.10",
+      "default": true,
+      "model_route": true,
+      "title": "Qwen local QoL",
+      "why": "Connects DSH to your MONOLITH brain and gives Qwen a compaction engine that works. Turn this off and DSH has no local model.",
+      "cost": 0
+    },
+    {
+      "id": "continue",
+      "package": "dsh-client-auto-continue",
+      "spec": "dsh-client-auto-continue@0.22.0",
+      "default": true,
+      "title": "Auto-continue",
+      "why": "Keeps a long run going when a turn stops without a final answer.",
+      "cost": 0
+    },
+    {
+      "id": "pocket",
+      "package": "dsh-pocket",
+      "spec": "dsh-pocket@2.13.3",
+      "default": true,
+      "title": "DSH-pocket (phone)",
+      "why": "Use DSH from your phone on your Wi-Fi, behind a PIN. Internet access stays off unless you switch it on in DSH settings.",
+      "cost": 0
+    },
+    {
+      "id": "planning",
+      "package": "dsh-planning-with-files",
+      "spec": "dsh-planning-with-files@1.0.4",
+      "default": true,
+      "title": "Planning with files",
+      "why": "Writes the plan and progress to files, so long unattended runs don't lose the thread.",
+      "cost": 100
+    },
+    {
+      "id": "search",
+      "package": "dsh-free-search",
+      "spec": "dsh-free-search@1.0.5",
+      "default": true,
+      "title": "Free search",
+      "why": "Web search and page reading with no API key.",
+      "cost": 2100
+    },
+    {
+      "id": "rewind",
+      "package": "dsh-rewind-plugin",
+      "spec": "dsh-rewind-plugin@0.26.0",
+      "default": true,
+      "title": "Rewind",
+      "why": "Undo back to an earlier point in a session.",
+      "cost": 0
+    },
+    {
+      "id": "style",
+      "package": "dsh-claude-style",
+      "spec": "dsh-claude-style@0.22.9",
+      "default": true,
+      "title": "Claude style",
+      "why": "Claude look with smooth text animation (works on the phone too).",
+      "cost": 0
+    },
+    {
+      "id": "sidebar",
+      "package": "dsh-better-sidebar",
+      "spec": "dsh-better-sidebar@0.33.0",
+      "default": true,
+      "title": "Better sidebar",
+      "why": "Browse and edit files in the sidebar.",
+      "cost": 0
+    },
+    {
+      "id": "rewriter",
+      "package": "dsh-prompt-rewriter",
+      "spec": "dsh-prompt-rewriter@1.10.3",
+      "default": true,
+      "title": "Prompt rewriter",
+      "why": "A button that expands a short prompt using the context. Costs extra tokens when you press it.",
+      "cost": 0
+    },
+    {
+      "id": "skills",
+      "package": "@michengai/dsh-skills-manager",
+      "spec": "@michengai/dsh-skills-manager@1.5.9",
+      "default": true,
+      "title": "Skills manager",
+      "why": "Find, add and manage skills from settings.",
+      "cost": 2100
+    },
+    {
+      "id": "archive",
+      "package": "@michengai/dsh-archive-manager",
+      "spec": "@michengai/dsh-archive-manager@1.6.0",
+      "default": true,
+      "title": "Archive manager",
+      "why": "Delete old sessions for good instead of only archiving them.",
+      "cost": 0
+    }
+  ],
+  "base_cost": 6000
 }

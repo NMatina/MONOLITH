@@ -24,7 +24,7 @@ bundles() { python3 -c 'import json,sys;print(" ".join(json.load(open(sys.argv[1
 "$H" apply >/dev/null
 check "all 12 plugins on by default" '[ "$(bundles | wc -w)" = 15 ]'
 check "a plugin you added yourself is kept" 'bundles | grep -q someone-elses-plugin'
-check "the brain address and context are written" 'grep -q "baseURL: http://127.0.0.1:18080/v1" "$P/cordis.patch.yml" && grep -q "contextWindow: 32768" "$P/cordis.patch.yml"'
+check "the brain (through the measuring relay) and context are written" 'grep -q "baseURL: http://127.0.0.1:18079/v1" "$P/cordis.patch.yml" && grep -q "contextWindow: 32768" "$P/cordis.patch.yml"'
 check "the empty-list marker is gone once there are entries" '! grep -q "^\[\]" "$P/cordis.patch.yml"'
 "$H" set rewriter off >/dev/null
 check "switching one plugin off removes only that one" '! bundles | grep -q dsh-prompt-rewriter && [ "$(bundles | wc -w)" = 14 ]'
@@ -36,6 +36,24 @@ check "the managed block appears once" '[ "$(grep -c ">>> MONOLITH managed" "$P/
 "$H" set harness off >/dev/null
 check "the harness switch is saved" '"$H" state | grep -q "\"enabled\": false"'
 check "unknown plugins are refused" '! "$H" set nosuch on 2>/dev/null'
+
+"$H" rate dsh-pet up "nice one" >/dev/null 2>&1
+check "your thumbs and note are saved" 'grep -q "nice one" "$HOME/monolith/state/harness/ratings.json"'
+check "bad extension names are refused" '! "$H" add "x;rm -rf ~" 2>/dev/null'
+export ADD_OUT; ADD_OUT=$("$H" add dsh-ops 2>&1 || true)
+check "built-in plugins can't be added twice" 'printf "%s" "$ADD_OUT" | grep -q "built-in"'
+python3 - "$H" "$HOME" <<'PY'
+import importlib.machinery, importlib.util, json, os, sys
+os.environ["HOME"] = sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("mh", sys.argv[1])
+spec = importlib.util.spec_from_loader("mh", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+body = lambda n: json.dumps({"tools": [{"name": "x" * n}], "messages": [{"role": "system", "content": "s" * 400}]}).encode()
+m.record_overhead("http://127.0.0.1:9", body(4000), ["a", "b"])
+m.record_overhead("http://127.0.0.1:9", body(8000), ["a", "b", "c"])
+c = json.load(open(m.COSTS))
+sys.exit(0 if c["plugin"].get("c") == 1000 and c["current"] > 2000 else 1)
+PY
+check "the relay prices a plugin from two measurements" '[ $? = 0 ]'
 
 echo; echo "passed $PASS, failed $FAIL"
 [ "$FAIL" = 0 ]

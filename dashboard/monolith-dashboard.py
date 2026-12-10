@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 2.1 · 2026-12-10"
-RELEASE = "2.1"
+VERSION = "MONOLITH 2.2 · 2026-12-10"
+RELEASE = "2.2"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -52,7 +52,7 @@ def harness_state():
 
 def harness_set(body):
     ident, on = str(body.get("id", "")), bool(body.get("on"))
-    if not re.fullmatch(r"[a-z]{2,20}", ident):
+    if not re.fullmatch(r"[a-z]{2,20}", ident) and not re.fullmatch(r"(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*", ident):
         return {"msg": "unknown switch"}
     try:
         harness_call("set", ident, "on" if on else "off")
@@ -72,6 +72,171 @@ def harness_url():
         return open(os.path.join(DATA, "state", "harness", "url"), encoding="utf-8").read().strip()
     except OSError:
         return ""
+
+
+# ---- extension store (catalog built nightly by monolith-harness catalog)
+HSTORE = {"mtime": 0, "data": None, "readme": {}}
+H_NAME_RE = re.compile(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$")
+
+
+def h_dir():
+    return os.path.join(DATA, "state", "harness")
+
+
+def harness_cmd(*args):
+    cmd = [HARNESS, *args]
+    return ["runuser", "-u", USER, "--", *cmd] if os.geteuid() == 0 else cmd
+
+
+def _hjson(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def store_data():
+    path = os.path.join(h_dir(), "catalog.json")
+    try:
+        m = os.path.getmtime(path)
+    except OSError:
+        return None
+    if m != HSTORE["mtime"]:
+        HSTORE["data"], HSTORE["mtime"] = _hjson(path, None), m
+    return HSTORE["data"]
+
+
+def store_refresh(force=False):
+    meta = _hjson(os.path.join(h_dir(), "catalog.json.meta"), {})
+    if meta.get("status") == "refreshing" and time.time() - meta.get("started", 0) < 3600:
+        return False
+    d = store_data()
+    if not force and d and time.time() - HSTORE["mtime"] < 86400:
+        return False
+    subprocess.Popen(harness_cmd("catalog"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, env={**os.environ, "HOME": HOME})
+    return True
+
+
+def store_installed():
+    st = _hjson(os.path.join(h_dir(), "state.json"), {})
+    names = set((st.get("extras") or {}).keys())
+    builtin = _hjson(os.path.join(os.path.dirname(HARNESS), "plugins.json"), {}).get("plugins", [])
+    names |= {p["package"] for p in builtin}
+    return names
+
+
+def harness_store(q):
+    d = store_data()
+    store_refresh()
+    meta = _hjson(os.path.join(h_dir(), "catalog.json.meta"), {})
+    if not d:
+        return {"meta": meta or {"status": "refreshing"}, "items": None}
+    meta = {**meta, "dsh": d.get("dsh"), "count": d.get("count"), "counts": d.get("counts"), "updated": d.get("updated")}
+    show = q.get("show", ["compatible"])[0]
+    allow = {"compatible": ("yes", "warn"), "untested": ("yes", "warn", "untested")}.get(show)
+    words = [w for w in q.get("q", [""])[0].lower().split() if w][:8]
+    cat = q.get("cat", [""])[0]
+    inst, votes = store_installed(), _hjson(os.path.join(h_dir(), "ratings.json"), {})
+    pool, cats = [], collections.Counter()
+    for it in d.get("items", []):
+        if allow and (it["compat"] not in allow or it.get("banned")):
+            continue
+        if words:
+            hay = (it["name"] + " " + it["title"] + " " + it.get("desc", "") + " " + it.get("desc_other", "") + " " +
+                   " ".join(it.get("tags", []))).lower()
+            if not all(w in hay for w in words):
+                continue
+        cats[it.get("cat") or "other"] += 1
+        if cat and (it.get("cat") or "other") != cat:
+            continue
+        pool.append(it)
+    sort = q.get("sort", ["stars"])[0]
+    if sort == "new":
+        pool.sort(key=lambda i: i.get("pushed") or "", reverse=True)
+    elif sort == "name":
+        pool.sort(key=lambda i: i["title"].lower())
+    page = max(0, min(400, int(q.get("page", ["0"])[0] or 0)))
+    chunk = pool[page * 48:(page + 1) * 48]
+    out = []
+    for it in chunk:
+        v = votes.get(it["name"]) or {}
+        out.append({**it, "installed": it["name"] in inst, "vote": v.get("vote", 0)})
+    return {"meta": meta, "total": len(pool), "more": (page + 1) * 48 < len(pool), "items": out,
+            "cats": [{"cat": k, "count": n} for k, n in cats.most_common(18)]}
+
+
+def _hfetch(url, limit=400000):
+    req = urllib.request.Request(url, headers={"User-Agent": "monolith"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return r.read(limit).decode("utf-8", "replace")
+
+
+def harness_detail(name):
+    if not H_NAME_RE.match(name or ""):
+        return {}
+    d = store_data() or {}
+    it = next((i for i in d.get("items", []) if i["name"] == name), {})
+    vote = _hjson(os.path.join(h_dir(), "ratings.json"), {}).get(name, {})
+    if name not in HSTORE["readme"]:
+        ver, repo, text = it.get("version") or "latest", it.get("repo") or "", ""
+        urls = ["https://cdn.jsdelivr.net/npm/%s@%s/%s" % (name, ver, f) for f in ("README.en.md", "README.md", "readme.md", "Readme.md")]
+        if re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+            urls += ["https://raw.githubusercontent.com/%s/HEAD/README.md" % repo]
+        for u in urls:
+            try:
+                text = _hfetch(u)
+                if text.strip():
+                    break
+            except (OSError, ValueError):
+                continue
+        imgs = []
+        for src in re.findall(r'!\[[^\]]*\]\(\s*<?([^)\s>]+)', text) + re.findall(r'<img[^>]+src=["\']([^"\']+)', text, flags=re.I):
+            low = src.lower()
+            if any(b in low for b in ("shields.io", "badge", "codecov", "travis", "github.com/actions", "badgen", ".svg", "star-history")):
+                continue
+            if src.startswith("//"):
+                src = "https:" + src
+            elif not src.startswith("http"):
+                if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+                    continue
+                src = "https://raw.githubusercontent.com/%s/HEAD/%s" % (repo, src.lstrip("./"))
+            if src.startswith("https://") and src not in imgs:
+                imgs.append(src)
+            if len(imgs) >= 6:
+                break
+        if len(HSTORE["readme"]) > 300:
+            HSTORE["readme"].clear()
+        HSTORE["readme"][name] = {"readme": text[:60000], "images": imgs}
+    return {**HSTORE["readme"][name], "vote": vote}
+
+
+def harness_ext(body):
+    action, name = str(body.get("action", "")), str(body.get("name", ""))
+    if action == "refresh":
+        return {"msg": "Reading all the plugin directories again (2 to 4 minutes)" if store_refresh(True) else "Already refreshing"}
+    if not H_NAME_RE.match(name):
+        return {"msg": "not a valid extension name"}
+    if action == "rate":
+        vote = body.get("vote") if body.get("vote") in ("up", "down", "clear") else "clear"
+        subprocess.run(harness_cmd("rate", name, vote, str(body.get("note", ""))[:500]), timeout=30,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, "HOME": HOME})
+        return {"msg": "saved"}
+    if action not in ("add", "remove"):
+        return {"msg": "unknown action"}
+    it = next((i for i in (store_data() or {}).get("items", []) if i["name"] == name), {})
+    if action == "add" and it.get("risk") and not body.get("confirm"):
+        return {"msg": "needs your OK", "need_confirm": it["risk"]}
+    spec = "%s@%s" % (name, it["version"]) if action == "add" and it.get("version") else name
+
+    def work():
+        subprocess.run(harness_cmd(action, spec), timeout=1800, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       env={**os.environ, "HOME": HOME})
+        subprocess.run(["systemctl", "try-restart", "--no-block", "monolith-harness"], timeout=30,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    threading.Thread(target=work, daemon=True).start()
+    return {"msg": ("Installing %s. DSH restarts by itself when it's done." if action == "add" else "Removing %s.") % (it.get("title") or name)}
 PORT = int(os.environ.get("MONO_PORT", "8820"))
 PORT_FILE = "/run/monolith-dashboard.port"
 DATA = os.environ.get("MONO_DATA", f"{HOME}/monolith")   # ONE home for everything MONOLITH owns
@@ -1316,6 +1481,19 @@ border:var(--bw,1px) solid rgba(120,200,255,.35);border-radius:calc(16px*var(--r
 .freq div{border-radius:calc(5px*var(--rk,1));padding:.35em .2em;text-align:center;font-size:.78em;color:#fff;text-shadow:0 0 4px #000;transition:background .8s}
 .kv{display:grid;grid-template-columns:1fr auto;gap:.15em .8em;font-size:.9em}.kv b{color:#e6edf3;text-align:right}
 .ok{color:#3fb950}.warnc{color:#d29922}
+.hsw{display:inline-flex;gap:0}.hsw button{background:#161b22;border:1px solid #30363d;color:#8b949e;padding:.3em .9em;cursor:pointer}.hsw button:first-child{border-radius:6px 0 0 6px}.hsw button:last-child{border-radius:0 6px 6px 0}.hsw button.act{color:#e6edf3;border-color:#58d6ff;background:rgba(88,214,255,.12)}
+.hcost{padding:.5em .8em;border:1px solid #30363d;border-radius:8px;background:rgba(88,214,255,.05)}.hcost .bar{height:8px;background:#21262d;border-radius:4px;overflow:hidden;margin-top:.4em}.hcost .bar i{display:block;height:100%;background:linear-gradient(90deg,#58d6ff,#a371f7)}
+.hbar{display:flex;gap:.6em;align-items:center;flex-wrap:wrap}.hbar input{flex:1 1 22em;background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:.45em .7em}.hbar select{background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:.4em}
+.hcats{display:flex;gap:.4em;flex-wrap:wrap}.hcats button{background:transparent;border:1px solid #30363d;color:#8b949e;border-radius:99px;padding:.15em .8em;cursor:pointer;font-size:.88em}.hcats button.act{color:#e6edf3;border-color:#58d6ff;background:rgba(88,214,255,.12)}
+.hgrid{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:.8em;align-content:start;padding-right:4px}
+.hcard{border:1px solid #30363d;border-radius:10px;padding:.8em;background:rgba(22,27,34,.7);display:flex;flex-direction:column;gap:.45em;cursor:pointer;transition:border-color .15s}.hcard:hover{border-color:#58d6ff}
+.hcard .top{display:flex;gap:.6em;align-items:center;text-align:left}.hcard .top>div{flex:1;min-width:0}.hcard img.av{width:38px;height:38px;border-radius:8px;flex:none;background:#21262d}.hcard .t{font-weight:bold;color:#e6edf3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hcard .by{font-size:.85em;color:#8b949e}
+.hcard .d{color:#c9d1d9;font-size:.92em;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;min-height:3.6em}
+.hbadges{display:flex;gap:.35em;flex-wrap:wrap;font-size:.8em}.hb{padding:.05em .5em;border-radius:99px;border:1px solid #30363d;color:#8b949e;white-space:nowrap}.hb.ok{color:#3fb950;border-color:#238636}.hb.warn{color:#d29922;border-color:#9e6a03}.hb.bad{color:#f85149;border-color:#da3633}.hb.info{color:#58d6ff;border-color:#1f6feb}
+.hcard .foot{display:flex;gap:.5em;align-items:center;margin-top:auto}.hcard .foot button,.hdet-actions button{background:#238636;border:1px solid #2ea043;color:#fff;border-radius:6px;padding:.3em .9em;cursor:pointer;font-weight:bold}.hcard .foot button.inst{background:transparent;color:#3fb950;border-color:#238636}
+.hshots{display:flex;gap:.6em;overflow-x:auto;margin:.6em 0}.hshots img{max-height:300px;max-width:100%;border-radius:8px;border:1px solid #30363d;background:#0d1117}
+.hreadme{white-space:pre-wrap;font-size:.9em;color:#c9d1d9;background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:.8em;max-height:45vh;overflow:auto}
+.hdet-actions{display:flex;gap:.6em;align-items:center;flex-wrap:wrap;margin:.6em 0}.hdet-actions .vote{background:#161b22;border-color:#30363d;color:#e6edf3;font-weight:normal}.hdet-actions .vote.on{border-color:#58d6ff;background:rgba(88,214,255,.15)}
 .addwrap{display:flex;flex-direction:column;height:100%;padding:1.2vh 1vw;gap:1vh}
 .addhead{display:flex;align-items:center;gap:1em}.addhead b{color:#58d6ff;font-size:1.2em}
 .addlist{flex:1;min-height:0;overflow:auto;padding-right:4px}
@@ -1528,7 +1706,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><button class=relb onclick="aboutOpen()" title="what's in MONOLITH 2.1">2.1</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><button class=relb onclick="aboutOpen()" title="what's in MONOLITH 2.2">2.2</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -1616,12 +1794,25 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 <div class=sc style="display:flex;flex-direction:column"><h3 id=art-outh>▶ Output</h3><pre id=art-out>Press ▶ Run for programs (.py .sh .js …) — they run as you, not root, and stop after 2 minutes.
 HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock" style="display:none"></iframe>
 <div style="display:flex;gap:.4em;margin-top:.4em"><input id=art-in placeholder="type input for the running program — Enter sends" onkeydown="if(event.key==='Enter')artInput()"><button onclick="artInput()">send</button></div></div></div></div></div>
-<div class=pane id=pane-harness><div class=addwrap><div class=addhead><b>🛠 Harness</b><span class=g id=h-sub>loading…</span>
-<span style="margin-left:auto"></span><button onclick="hAll(true)">All on</button><button onclick="hAll(false)">All off</button>
+<div class=pane id=pane-harness><div class=addwrap><div class=addhead><b>🛠 Harness</b>
+<span class=hsw><button id=hv-inst class=act onclick="hView('inst')">Installed</button><button id=hv-store onclick="hView('store')">🧩 Add extensions</button></span>
+<span class=g id=h-sub>loading…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=h-on style="flex:none;width:auto" onchange="hSet('harness',this.checked)"> Harness on</label>
 <button onclick="window.open('/harness/open','_blank')">Open DSH ↗</button></div>
-<div class=g>DeepSeek Harness (DSH) running on your MONOLITH brain. Tick a plugin to switch it on or off. DSH restarts by itself, which takes about 30 seconds.</div>
-<div class=addlist id=h-list></div></div></div>
+<div id=h-inst style="display:flex;flex-direction:column;gap:.6em;min-height:0;flex:1">
+<div class=hcost id=h-cost></div>
+<div style="display:flex;gap:.6em;align-items:center"><span class=g>DeepSeek Harness (DSH) running on your MONOLITH brain. Tick a plugin to switch it on or off. DSH restarts by itself, which takes about 30 seconds.</span><span style="margin-left:auto"></span><button onclick="hAll(true)">All on</button><button onclick="hAll(false)">All off</button></div>
+<div class=addlist id=h-list></div></div>
+<div id=h-store style="display:none;flex-direction:column;gap:.6em;min-height:0;flex:1">
+<div class=hbar><input id=hs-q placeholder="search 16,000+ DSH extensions…" oninput="clearTimeout(HS.t);HS.t=setTimeout(()=>hStore(true),250)">
+<select id=hs-show onchange="hStore(true)"><option value=compatible>Works with your DSH</option><option value=untested>…plus untested</option><option value=all>Everything</option></select>
+<select id=hs-sort onchange="hStore(true)"><option value=stars>Most stars</option><option value=new>Recently updated</option><option value=name>Name</option></select>
+<button onclick="hExt({action:'refresh'})" title="read all the plugin directories again">↻ Refresh catalog</button><span class=g id=hs-meta></span></div>
+<div class=hcats id=hs-cats></div>
+<div class=hgrid id=hs-grid></div>
+<div style="text-align:center;padding:.6em"><button id=hs-more onclick="hStore(false)" style="display:none">Load more</button></div></div>
+</div></div>
+<div id=hdet class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class=mwin style="height:auto;max-height:90vh;width:min(1100px,94vw);overflow:auto;padding:1.2em" id=hdet-body></div></div>
 <div class=pane id=pane-bk><div class=bkwrap>
 <div class=bkhead><b>💾 BACKUPS</b><span class=g id=bk-sub>reading Timeshift…</span>
 <input id=bk-comment placeholder="comment for a new snapshot (optional)" style="max-width:320px;margin-left:auto"><button class=go onclick="bkSnap()">📸 Snapshot now</button>
@@ -1665,7 +1856,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=mdl-scroll id=mdl-scroll></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">2.1</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">2.2</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div><h2>MONOLITH's home. Everything offline, everything in ~/monolith.</h2>
 <div class=feat>
 <div><b>🤖 AI Chat</b><p>MONOLITH FAST and HIGH in Open WebUI 0.13.4, with brain boot, tools, live charts (Visualizations) and code that saves to Artifacts.</p></div>
@@ -1716,14 +1907,55 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const jq=s=>esc(String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r?\n/g,'\\n'));
 const open_={};
 function toast(m){const e=document.getElementById('toast');e.textContent=m;e.style.display='block';setTimeout(()=>e.style.display='none',5000)}
-var HSTATE=null;
+var HSTATE=null,HS={page:0,cat:'',items:[],t:0,busy:false},HJOB=0;
+function hView(v){for(const k of ['inst','store']){document.getElementById('h-'+k).style.display=k===v?'flex':'none';document.getElementById('hv-'+k).classList.toggle('act',k===v)}
+try{localStorage.setItem('mono-hview',v)}catch(e){}if(v==='store'&&!HS.items.length)hStore(true)}
+function hTok(n){return n==null?'?':n>=1000?(n/1000).toFixed(1)+'K':String(n)}
 async function hLoad(){const el=document.getElementById('h-list');try{const s=await fetch('/harness/state').then(r=>r.json());HSTATE=s;
 document.getElementById('h-on').checked=!!s.enabled;
 const on=s.plugins.filter(p=>p.on).length;document.getElementById('h-sub').textContent=!s.installed?'not installed yet: run ./install.sh':(!s.enabled?'switched off':(s.service==='active'?'running':'starting… ('+s.service+')')+' · '+on+' of '+s.plugins.length+' plugins on · DSH '+s.dsh_version);
-el.innerHTML=s.plugins.map(p=>`<label style="display:flex;gap:.8em;align-items:flex-start;padding:.7em .4em;border-bottom:1px solid #ffffff14;cursor:pointer"><input type=checkbox style="flex:none;width:auto;margin-top:.25em" ${p.on?'checked':''} onchange="hSet('${jq(p.id)}',this.checked)"><span><b>${esc(p.title)}</b>${p.installed?'':' <span class=bad>(not installed)</span>'}${p.model_route?' <span class=g>· required for the local model</span>':''}<br><span class=g>${esc(p.why)}</span></span></label>`).join('')}
+let est=s.base_cost||0;for(const p of s.plugins)if(p.on&&p.cost)est+=p.cost;const used=s.overhead||est,ctx=s.context||16384,pct=Math.min(100,Math.round(used*100/ctx));
+document.getElementById('h-cost').innerHTML=`<b>DSH sends ${s.overhead?'':'about '}${hTok(used)} tokens with every message</b> before your own words: its instructions plus the tools of the plugins that are on. That is <b>${pct}%</b> of your ${hTok(ctx)} context.${s.overhead?' <span class=g>(measured '+esc(s.overhead_at||'')+')</span>':' <span class=g>(estimate until your first DSH chat measures it)</span>'}<div class=bar><i style="width:${pct}%"></i></div>`;
+const j=s.job;if(j&&j.status==='running'&&Date.now()/1000-j.at<900){document.getElementById('h-sub').textContent+=' · '+j.action+'ing '+j.name+'…';clearTimeout(HJOB);HJOB=setTimeout(hLoad,3000)}
+el.innerHTML=s.plugins.map(p=>`<label style="display:flex;gap:.8em;align-items:flex-start;padding:.7em .4em;border-bottom:1px solid #ffffff14;cursor:pointer"><input type=checkbox style="flex:none;width:auto;margin-top:.25em" ${p.on?'checked':''} onchange="hSet('${jq(p.id)}',this.checked)"><span style="flex:1"><b>${esc(p.title)}</b> <span class=g>${esc(p.version||'')}</span>${p.installed?'':' <span class=bad>(not installed)</span>'}${p.model_route?' <span class=g>· required for the local model</span>':''}${p.extra?' <span class="hb info">added from the store</span>':''}<br><span class=g>${esc(p.why)}</span></span><span class=g style="flex:none;text-align:right;min-width:8em">${p.cost==null?'cost measured<br>after first chat':(p.cost?'≈'+hTok(p.cost)+' tokens':'0 tokens')+'<br>per message'}${p.extra?`<br><button style="margin-top:.3em" onclick="event.preventDefault();hExt({action:'remove',name:'${jq(p.name)}'})">Remove</button>`:''}</span></label>`).join('')}
 catch(e){el.textContent='could not read the harness state: '+e}}
 async function hSet(id,on){if(id==='qwen'&&!on&&!confirm('Without this plugin DSH has no local model. Switch it off anyway?')){hLoad();return}toast(await post('/harness/set',{id,on}));setTimeout(hLoad,1500)}
 async function hAll(on){toast(await post('/harness/set',{id:'all',on}));setTimeout(hLoad,1500)}
+const HCOMPAT={yes:['ok','✓ Works with your DSH'],warn:['warn','⚠ Reported failing'],untested:['','? Untested'],no:['bad','✕ Not compatible'],unknown:['','? Unknown']};
+function hBadges(i){const c=HCOMPAT[i.compat]||HCOMPAT.unknown;let h=`<span class="hb ${c[0]}" title="${esc(i.compat_why||'')}">${c[1]}</span>`;
+if(i.installed)h+='<span class="hb info">installed</span>';if(i.official)h+='<span class="hb info">official</span>';if(i.featured)h+='<span class="hb info">featured</span>';
+for(const r of i.risk||[])h+=`<span class="hb ${/BANNED/.test(r)?'bad':'warn'}">${esc(r)}</span>`;if(i.vote)h+=`<span class=hb>${i.vote>0?'👍 you liked it':'👎 you disliked it'}</span>`;return h}
+async function hStore(reset){if(HS.busy)return;HS.busy=true;if(reset){HS.page=0;HS.items=[]}
+const q=new URLSearchParams({q:document.getElementById('hs-q').value,cat:HS.cat,show:document.getElementById('hs-show').value,sort:document.getElementById('hs-sort').value,page:HS.page});
+try{const d=await fetch('/harness/store?'+q).then(r=>r.json());const m=d.meta||{};
+document.getElementById('hs-meta').textContent=m.status==='refreshing'?'reading the plugin directories… (first time takes 2 to 4 minutes)':(d.total!=null?d.total.toLocaleString()+' shown · '+(m.count||0).toLocaleString()+' known · '+((m.counts||{}).yes||0).toLocaleString()+' work with DSH '+(m.dsh||'')+(m.updated?' · updated '+new Date(m.updated).toLocaleDateString():''):'');
+if(m.status==='refreshing'||!d.items){setTimeout(()=>{HS.busy=false;hStore(true)},8000);if(!d.items){document.getElementById('hs-grid').innerHTML='<div class=g>Building the extension catalog for the first time…</div>';return}}
+document.getElementById('hs-cats').innerHTML=[['','All']].concat((d.cats||[]).map(c=>[c.cat,c.cat+' '+c.count])).map(([k,l])=>`<button class="${HS.cat===k?'act':''}" onclick="HS.cat='${jq(k)}';hStore(true)">${esc(l)}</button>`).join('');
+HS.items=HS.items.concat(d.items);HS.page++;
+document.getElementById('hs-grid').innerHTML=HS.items.length?HS.items.map((i,n)=>`<div class=hcard onclick="hDetail(${n})"><div class=top><img class=av loading=lazy src="https://github.com/${encodeURIComponent(i.owner||'github')}.png?size=80" onerror="this.style.visibility='hidden'"><div style="min-width:0"><div class=t>${esc(i.title)}</div><div class=by>${esc(i.owner||'')} · ⭐ ${(i.stars||0).toLocaleString()}${i.pushed?' · '+esc(i.pushed):''}</div></div></div>
+<div class=d>${esc(i.desc||i.desc_other||'(no description)')}</div><div class=hbadges>${hBadges(i)}</div>
+<div class=foot><span class=g style="font-size:.8em">${esc(i.cat||'')} · v${esc(i.version||'?')}</span><span style="margin-left:auto"></span>${i.installed?'<button class=inst onclick="event.stopPropagation()">✓ Installed</button>':(i.compat==='no'||i.banned?'':`<button onclick="event.stopPropagation();hAdd(${n})">Add extension</button>`)}</div></div>`).join(''):'<div class=g>Nothing matches. Try other words, or show untested ones.</div>';
+document.getElementById('hs-more').style.display=d.more?'inline-block':'none'}catch(e){toast('store: '+e)}finally{HS.busy=false}}
+async function hAdd(n){const i=HS.items[n];if(!i)return;let ok=true;
+if((i.risk||[]).length)ok=confirm(i.title+' needs your OK:\n\n• '+i.risk.join('\n• ')+'\n\nInstall it anyway?');
+else if(i.compat!=='yes')ok=confirm(i.title+' has not been checked against your DSH version. Install it anyway?');
+if(!ok)return;await hExt({action:'add',name:i.name,confirm:true});i.installed=true;hStore(true)}
+async function hExt(b){const r=await fetch('/harness/ext',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify(b)}).then(r=>r.json());toast(r.msg);if(b.action==='refresh')setTimeout(()=>hStore(true),3000);setTimeout(hLoad,1500);return r}
+function hMd(t){t=t.replace(/<!--[\s\S]*?-->/g,'').replace(/<\/?[a-zA-Z][^>]*>/g,'').replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1').replace(/\n[ \t]*(?=\n)/g,'\n').replace(/\n{3,}/g,'\n\n').trim();return esc(t).replace(/^(#{1,4}) (.*)$/gm,(m,h,x)=>`<b style="color:#58d6ff;font-size:${1.25-h.length*.07}em">${x}</b>`).replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/&lt;img[^&]*&gt;/g,'')}
+async function hDetail(n){const i=HS.items[n];if(!i)return;const box=document.getElementById('hdet-body');document.getElementById('hdet').classList.add('open');
+const head=`<div class=mhead><img src="https://github.com/${encodeURIComponent(i.owner||'github')}.png?size=96" style="width:56px;height:56px;border-radius:10px" onerror="this.style.visibility='hidden'"><div><div style="font-size:1.4em;font-weight:bold;color:#fff">${esc(i.title)}</div><div class=g>${esc(i.name)} v${esc(i.version||'?')} · by ${esc(i.owner||'?')} · ⭐ ${(i.stars||0).toLocaleString()}${i.license?' · '+esc(i.license):''}</div></div><button style="margin-left:auto" onclick="document.getElementById('hdet').classList.remove('open')">✕</button></div>`;
+box.innerHTML=head+'<div class=g>loading the description and screenshots…</div>';
+const d=await fetch('/harness/detail?name='+encodeURIComponent(i.name)).then(r=>r.json()).catch(()=>({}));const v=d.vote||{};
+box.innerHTML=head+`<div class=hbadges style="font-size:.9em">${hBadges(i)}</div>
+<p>${esc(i.desc||'')}${i.desc_other?'<br><span class=g>'+esc(i.desc_other)+'</span>':''}</p>
+<div class=g>Compatibility: ${esc(i.compat_why||'?')}</div>
+${(d.images||[]).length?`<div class=hshots>${d.images.map(u=>`<a href="${esc(u)}" target=_blank rel=noreferrer><img loading=lazy referrerpolicy=no-referrer src="${esc(u)}" onerror="this.parentNode.remove()"></a>`).join('')}</div>`:'<div class=g style="margin:.6em 0">No screenshots in its README.</div>'}
+<div class=hdet-actions>${i.installed?`<button onclick="hExt({action:'remove',name:'${jq(i.name)}'});document.getElementById('hdet').classList.remove('open')" style="background:#da3633;border-color:#f85149">Remove</button>`:(i.compat==='no'||i.banned?'<span class=bad>Can\'t be installed on your DSH</span>':`<button onclick="document.getElementById('hdet').classList.remove('open');hAdd(${n})">Add extension</button>`)}
+<button class="vote ${v.vote>0?'on':''}" onclick="hVote('${jq(i.name)}','up',${n})">👍</button><button class="vote ${v.vote<0?'on':''}" onclick="hVote('${jq(i.name)}','down',${n})">👎</button>
+<input id=hdet-note placeholder="your note on this one…" value="${esc(v.note||'')}" style="flex:1;min-width:12em;background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:.35em .6em" onchange="hVote('${jq(i.name)}',${v.vote>0?"'up'":v.vote<0?"'down'":"'up'"},${n})">
+${i.repo?`<a href="https://github.com/${esc(i.repo)}" target=_blank rel=noreferrer>GitHub ↗</a>`:''}<a href="https://www.npmjs.com/package/${esc(i.name)}" target=_blank rel=noreferrer>npm ↗</a></div>
+${d.readme?`<div class=hreadme>${hMd(d.readme)}</div>`:'<div class=g>No README found.</div>'}`}
+async function hVote(name,vote,n){const note=(document.getElementById('hdet-note')||{}).value||'';await hExt({action:'rate',name,vote,note});const i=HS.items[n];if(i)i.vote=vote==='up'?1:-1;hDetail(n)}
 async function post(u,body){const r=await fetch(u,{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify(body||{})});return (await r.json()).msg}
 async function resume(k){toast('⏳ '+k);toast(await post('/resume',{key:k}));go()}
 async function dismissE(src){toast(await post('/dismiss',{src:src}));go()}
@@ -1988,7 +2220,7 @@ function tab(t){if(t==='eng'){LIBSEC='eng';t='lib'}CUR=t;try{localStorage.setIte
 document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('act',x.dataset.t===t));
 document.querySelectorAll('.pane').forEach(x=>x.classList.toggle('act',x.id==='pane-'+t));
 const f=document.getElementById('f-'+t);if(f&&!f.src)f.src=f.dataset.src;if(t==='art')setTimeout(artLoad,0);if(t==='music')setTimeout(()=>{muLoadStations();muRenderEq();muUI()},0);
-if(t==='lib'){libSec(LIBSEC,true);libLoad()}if(t==='logs')loadLogs();if(t==='harness')hLoad();if(t==='bk')bkLoad();if(t==='neural'&&window.NN){if(!NN.loaded)nnLoad(false);NN.redraw=true;setTimeout(()=>{NN.redraw=true;if(NN.fitted)nnFit()},60)}if(t==='sys')nerd();if(t==='add')loadAdd();if(t==='dl'&&DL)renderDL(DL);if(t==='models')loadModels();history.replaceState(null,'','#'+t)}
+if(t==='lib'){libSec(LIBSEC,true);libLoad()}if(t==='logs')loadLogs();if(t==='harness'){hLoad();let hv='inst';try{hv=localStorage.getItem('mono-hview')||'inst'}catch(e){}hView(hv)}if(t==='bk')bkLoad();if(t==='neural'&&window.NN){if(!NN.loaded)nnLoad(false);NN.redraw=true;setTimeout(()=>{NN.redraw=true;if(NN.fitted)nnFit()},60)}if(t==='sys')nerd();if(t==='add')loadAdd();if(t==='dl'&&DL)renderDL(DL);if(t==='models')loadModels();history.replaceState(null,'','#'+t)}
 var LOGBUF=[],LOGPAGE=0,LOGMORE=false,LOGSIG='',LOGBUSY=false;
 async function loadLogs(){try{const all=document.getElementById('allold').checked;LOGS=await fetch('/logs'+(all?'?all=1':'')).then(r=>r.json());let g='',h='';
 for(const l of LOGS){if(l.group!==g){g=l.group;h+=`<div class=lgrp>${esc(g)}</div>`}
@@ -6345,6 +6577,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps({"version": VERSION, "pid": os.getpid()}))
         if u.path == "/harness/state":
             return self.send(json.dumps(harness_state()))
+        if u.path == "/harness/store":
+            return self.send(json.dumps(harness_store(parse_qs(u.query))))
+        if u.path == "/harness/detail":
+            return self.send(json.dumps(harness_detail(parse_qs(u.query).get("name", [""])[0])))
         if u.path == "/harness/open":
             link = harness_url()
             if not link.startswith("http://127.0.0.1:"):
@@ -6485,6 +6721,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps({"msg": "send a complete JSON object"}), code=400)
         if u == "/harness/set":
             return self.send(json.dumps(harness_set(body)))
+        if u == "/harness/ext":
+            return self.send(json.dumps(harness_ext(body)))
         if u in ("/music/browser/claim", "/music/browser/poll", "/music/browser/ack", "/music/browser/leave"):
             return self.send(json.dumps(music_browser_request(u.rsplit("/", 1)[1], body)))
         if u == "/libsearch":

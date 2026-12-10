@@ -232,6 +232,9 @@ if [ "$WANT_HARNESS" = 1 ]; then
             if [ -x "$PREFIX/node/bin/dsh" ]; then
                 "$PREFIX/harness/monolith-harness" setup && ok "harness plugins ready (switch them in the Harness tab)" \
                     || warn "some harness plugins did not install: run  monolith harness setup  to retry"
+                # the extension store's catalog (all public DSH plugin directories); builds in the background
+                nohup "$PREFIX/harness/monolith-harness" catalog >/dev/null 2>&1 &
+                ok "building the extension catalog in the background (2 to 4 minutes)"
             fi
         fi
     fi

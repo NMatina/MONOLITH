@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2 (2026-12-10)
+
+- **Extension store** in the Harness tab: every public DSH plugin directory merged (about 17,000 plugins), searchable, with categories, stars, screenshots from each README, and one-click **Add extension** / **Remove**.
+- **Only what works.** Each plugin's own manifest is checked against the DSH you actually run; incompatible ones are hidden by default.
+- **Risk badges** (runs code while installing, talks to the internet, runs shell commands, deny-listed); risky ones ask before installing.
+- **Context cost.** A small relay between DSH and the brain measures how many tokens DSH sends with every message and what each plugin adds.
+- **Your own thumbs and notes** on every extension.
+
 ## 2.1 (2026-12-10)
 
 - **Harness.** DeepSeek Harness (DSH) installs with MONOLITH and runs on the brain, as a service on `127.0.0.1:3080` with its own private Node.js.

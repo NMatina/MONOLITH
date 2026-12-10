@@ -50,6 +50,9 @@ check "DSH gets the MONOLITH provider with both slots, strongest first" 'grep -q
 check "only the vision model takes images in DSH" 'grep -A3 "id: monolith-ultra" "$P" | grep -q "input: \[text, image\]" && grep -A3 "id: monolith-low" "$P" | grep -q "input: \[text\]$"'
 check "models outside the model folders are refused" '! "$M" assign high /etc/hostname 2>/dev/null && ! grep -q hostname "$HOME/.config/monolith/slots.json"'
 check "unknown slots are refused" '! "$M" assign mega "$HOME/models/small/Small-Q4_K_M.gguf" 2>/dev/null'
+"$M" assign apocalypse "$HOME/models/small/Small-Q4_K_M.gguf" >/dev/null 2>&1
+check "APOCALYPSE is never the default and reads from disk" 'sed -n "/^\[monolith-apocalypse\]/,/^$/p" "$I" | grep -q "^fit = off" && ! sed -n "/^\[monolith-apocalypse\]/,/^$/p" "$I" | grep -q "^alias"'
+"$M" assign apocalypse none >/dev/null 2>&1
 "$M" assign ultra none >/dev/null 2>&1; "$M" assign low none >/dev/null 2>&1
 check "clearing every slot goes back to one-model mode" '[ ! -f "$I" ] && ! grep -q "llm-pi-ai" "$P"'
 

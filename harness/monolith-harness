@@ -97,7 +97,7 @@ def save_state(st):
     write_atomic(STATE, json.dumps(st, indent=2) + "\n")
 
 
-SLOT_NAMES = ["low", "medium", "high", "ultra"]
+SLOT_NAMES = ["low", "medium", "high", "ultra", "apocalypse"]
 
 
 def slots():
@@ -113,7 +113,7 @@ def brain():
         url = url[:-3]
     alias = env.get("MONOLITH_ALIAS") or "qwen4"
     ctx = env.get("MONOLITH_CTX") or "auto"
-    filled, _ = slots()
+    filled = [k for k in slots()[0] if k != "apocalypse"]
     if filled:  # slot mode: the default name points at the strongest slot; ask that one
         ctx = str(model_ctx(url, "monolith-" + filled[-1]))
     elif not ctx.isdigit():  # auto: ask the brain what it actually got

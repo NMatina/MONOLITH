@@ -29,6 +29,8 @@ JOBS = os.path.join(DATA, "state", "models", "jobs")
 META = os.path.join(DATA, "state", "models", "gguf-meta.json")
 LIB_CACHE = os.path.join(DATA, "state", "models", "library")
 SLOTS = ["low", "medium", "high", "ultra"]
+APOC = "apocalypse"  # the biggest model you own: never the default, runs only when picked by name, may read from disk
+ALL_SLOTS = SLOTS + [APOC]
 HF = "https://huggingface.co"
 PARTS = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 SIDE = re.compile(r"(^|/)(mmproj|mtp-|dflash|eagle|imatrix)", re.I)
@@ -106,6 +108,8 @@ def fit(gb, hw):
         return "gpu"
     if gb + 3 <= hw["vram_gb"] + hw["ram_gb"]:  # experts in system RAM (llama.cpp maps the file)
         return "mixed"
+    if gb <= (hw["vram_gb"] + hw["ram_gb"]) * 2.5:  # runs, reading the rest from disk: very slow (APOCALYPSE slot)
+        return "disk"
     return "no"
 
 
@@ -237,7 +241,7 @@ def installed(hw):
 # ------------------------------------------------------------------ slots and the brain's router file
 def slots():
     s = read_json(SLOTS_FILE, {})
-    return {k: s.get(k) or None for k in SLOTS}
+    return {k: s.get(k) or None for k in ALL_SLOTS}
 
 
 def top_slot(s=None):
@@ -251,7 +255,7 @@ def top_slot(s=None):
 def write_preset():
     """models.ini for llama.cpp's router: one section per filled slot, tuned for this machine."""
     s, hw, e = slots(), hardware(), env()
-    if not top_slot(s):
+    if not top_slot(s) and not s.get(APOC):
         try:
             os.unlink(PRESET)
         except OSError:
@@ -267,9 +271,16 @@ def write_preset():
                ["fit = on", "fit-ctx = %s" % (e.get("MONOLITH_CTX_MIN") or 16384)]),
              "threads = %s" % (e.get("MONOLITH_THREADS") or max(4, min(16, hw["cores"]))),
              "cache-type-k = q8_0", "cache-type-v = q8_0", "cache-reuse = 256", "stop-timeout = 20", ""]
-    for k in SLOTS:
+    for k in ALL_SLOTS:
         path = s.get(k)
         if not path or not os.path.exists(path):
+            continue
+        if k == APOC:  # bigger than memory: experts stay in the file (read from disk as needed), fixed context
+            lines += ["[monolith-%s]" % k, "model = %s" % path, "fit = off",
+                      "ctx-size = %s" % (e.get("MONOLITH_APOC_CTX") or 32768), "stop-timeout = 60"]
+            if hw["gpus"]:
+                lines += ["n-gpu-layers = 99", "n-cpu-moe = 99", "batch-size = 2048", "ubatch-size = 512"]
+            lines.append("")
             continue
         gb = sum(os.path.getsize(os.path.join(os.path.dirname(path), n)) for n in os.listdir(os.path.dirname(path))
                  if n.endswith(".gguf") and not SIDE.search(n) and PARTS.sub("", n) == PARTS.sub("", os.path.basename(path))) / 1e9
@@ -325,10 +336,10 @@ def restart_brain():
 
 def assign(slot, path):
     slot = slot.lower()
-    if slot not in SLOTS:
-        sys.exit("slot must be one of: " + ", ".join(SLOTS))
+    if slot not in ALL_SLOTS:
+        sys.exit("slot must be one of: " + ", ".join(ALL_SLOTS))
     s = slots()
-    was_router = bool(top_slot(s))
+    was_router = bool(top_slot(s) or s.get(APOC))
     if path in ("none", "", "-"):
         s[slot] = None
     else:
@@ -348,12 +359,14 @@ def assign(slot, path):
     write_preset()
     sync_harness()
     # the router re-reads its file on ?reload=1; switching between one model and the router needs a restart
-    if was_router and top_slot(s) and router_running():
+    now_router = bool(top_slot(s) or s.get(APOC))
+    if was_router and now_router and router_running():
         try:
             http("/models?reload=1", timeout=10)
             how = "reloaded"
             try:  # a reload drops changed models: bring the default back so the first chat is quick
-                http("/models/load", {"model": "monolith-" + top_slot(s)}, timeout=10)
+                if top_slot(s):
+                    http("/models/load", {"model": "monolith-" + top_slot(s)}, timeout=10)
             except Exception:
                 pass
         except Exception:
@@ -747,9 +760,9 @@ def state():
     s = slots()
     have = brain_models()
     alias = env().get("MONOLITH_ALIAS") or "qwen4"
-    router = bool(top_slot(s))
+    router = bool(top_slot(s) or s.get(APOC))
     slot_rows = []
-    for k in SLOTS:
+    for k in ALL_SLOTS:
         name = "monolith-" + k
         b = have.get(name) or {}
         slot_rows.append({"slot": k, "name": name, "path": s[k], "missing": bool(s[k]) and not os.path.exists(s[k]),

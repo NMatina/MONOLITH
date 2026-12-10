@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.1 (2026-12-10)
+
+- **☢ APOCALYPSE slot**, a fifth slot for the biggest model you own, even one larger than graphics memory plus RAM. It is never the default: it runs only when an app asks for `monolith-apocalypse` (DSH, Open WebUI and the API all list it). Experts stay in the model file and are read from disk as needed, with a fixed 32K context (`MONOLITH_APOC_CTX`), so expect minutes per answer. Keep it on a fast NVMe drive.
+- The Library marks such sizes "reads from disk (APOCALYPSE only)".
+
 ## 3.0 (2026-12-10)
 
 - **Downloads: Stop, Resume and Remove on every row.** Remove stops the download and deletes only its unfinished files. Downloads started with `hf download` are grouped into one row per size (not one per file), can be stopped and, once MONOLITH has seen them running, resumed with the same command. Finished downloads come first, then the ones downloading, then paused or stopped ones.

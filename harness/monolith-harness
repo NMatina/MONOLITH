@@ -405,6 +405,49 @@ def wait_for_brain(host, limit=300):
         time.sleep(3)
 
 
+VISION = {"known": False, "on": True}
+
+
+def brain_sees(host):
+    """Does the brain read images? (llama-server reports it in /props once the model is loaded)"""
+    import http.client
+    if VISION["known"]:
+        return VISION["on"]
+    try:
+        c = http.client.HTTPConnection(host, timeout=5)
+        c.request("GET", "/props")
+        r = c.getresponse()
+        if r.status == 200:
+            props = json.loads(r.read() or b"{}")
+            mods = props.get("modalities") or {}
+            VISION.update(known=True, on=bool(mods.get("vision", False)))
+        c.close()
+    except (OSError, ValueError):
+        pass
+    return VISION["on"]
+
+
+def strip_images(body):
+    """Without the vision file the brain refuses images; swap them for a note so the turn still works."""
+    try:
+        req = json.loads(body)
+    except ValueError:
+        return body
+    n = 0
+    for m in req.get("messages", []):
+        if isinstance(m.get("content"), list):
+            parts = []
+            for p in m["content"]:
+                if isinstance(p, dict) and p.get("type") in ("image_url", "input_image", "image"):
+                    n += 1
+                    parts.append({"type": "text", "text": "[an image was attached here, but MONOLITH's brain has no vision file "
+                                                          "loaded, so it cannot see it. Say so if the image matters.]"})
+                else:
+                    parts.append(p)
+            m["content"] = parts
+    return json.dumps(req).encode() if n else body
+
+
 def relay(signature):
     import http.client
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -430,6 +473,8 @@ def relay(signature):
             if body and self.command == "POST" and self.path.endswith("/chat/completions"):
                 body = fix_effort(body)
                 wait_for_brain(host)
+                if b'image' in body and not brain_sees(host):
+                    body = strip_images(body)
             hdrs = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "content-length",
                                                                              "transfer-encoding", "keep-alive")}
             try:

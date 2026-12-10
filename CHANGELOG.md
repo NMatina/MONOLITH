@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.7 (2026-12-10)
+
+- **Vision.** The brain loads the model's vision file (mmproj, next to the model or one folder up) by itself, so it can read images. On cards under 12 GB the vision part runs on the CPU. Until the file is there, images sent through DSH are swapped for a short note instead of failing the turn.
+
 ## 2.6 (2026-12-10)
 
 - **Harness updates.** MONOLITH watches DSH and every plugin for new releases. DSH only moves up when every plugin you have on supports the new version (otherwise it says which ones it is waiting for); plugins move to their newest release that fits. Each update gets a trial start and rolls back by itself if DSH doesn't come up clean. **UPDATE READY** banner with Update harness in the Harness tab; **Update the harness every night** (on by default, right after the MONOLITH update). Updates never move DSH backwards.

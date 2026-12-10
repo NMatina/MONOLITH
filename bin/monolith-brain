@@ -31,6 +31,26 @@ if [ -d "$MONOLITH_MODEL" ]; then
     MONOLITH_MODEL="$FIRST"
 fi
 
+# Vision: the model's mmproj file (next to the model, or one folder up) lets it read images.
+# Set MONOLITH_MMPROJ to a file to choose one, or to "off" to start without vision.
+MMPROJ="${MONOLITH_MMPROJ:-}"
+if [ -z "$MMPROJ" ]; then
+    MDIR=$(dirname "$MONOLITH_MODEL")
+    for d in "$MDIR" "$(dirname "$MDIR")"; do
+        MMPROJ=$(find "$d" -maxdepth 1 -name 'mmproj*F16*.gguf' 2>/dev/null | sort | head -1)
+        [ -n "$MMPROJ" ] || MMPROJ=$(find "$d" -maxdepth 1 -name 'mmproj*.gguf' 2>/dev/null | sort | head -1)
+        [ -n "$MMPROJ" ] && break
+    done
+fi
+VISION=""
+if [ -n "$MMPROJ" ] && [ "$MMPROJ" != off ] && [ -f "$MMPROJ" ]; then
+    VISION="--mmproj $MMPROJ"
+    # on a small card (under 12 GB) the vision part runs on the CPU so it can't push the model out of VRAM
+    VRAM=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | sort -n | tail -1)
+    if [ -n "$VRAM" ] && [ "$VRAM" -lt 12000 ] && [ "${MONOLITH_MMPROJ_GPU:-0}" != 1 ]; then VISION="$VISION --no-mmproj-offload"; fi
+    echo "monolith-brain: vision on ($MMPROJ)"
+fi
+
 # Extra args are intentionally unquoted so they split into separate flags.
 # shellcheck disable=SC2086
 exec "$MONOLITH_ENGINE" \
@@ -41,4 +61,4 @@ exec "$MONOLITH_ENGINE" \
     --jinja \
     --host 127.0.0.1 \
     --port "$MONOLITH_PORT" \
-    ${MONOLITH_EXTRA_ARGS:-}
+    $VISION ${MONOLITH_EXTRA_ARGS:-}

@@ -1,7 +1,7 @@
 # models and weights never go in the repo
 *.gguf
 *.safetensors
-models/
+/models/
 # personal settings, state and logs
 monolith.env
 !config/monolith.env.example

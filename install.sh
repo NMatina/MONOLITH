@@ -155,6 +155,7 @@ sudo chmod 644 "$CONF"
 mkdir -p "$CFG_DIR/models"
 [ -f "$CFG_DIR/monolith.env" ] || { cp "$ROOT/config/monolith.env.example" "$CFG_DIR/monolith.env"; ok "created $CFG_DIR/monolith.env"; }
 for p in "$ROOT"/config/models/*.env; do
+    [ -f "$p" ] || continue
     [ -f "$CFG_DIR/models/$(basename "$p")" ] || cp "$p" "$CFG_DIR/models/"
 done
 ok "model profiles: $(ls "$CFG_DIR/models" | tr '\n' ' ')"

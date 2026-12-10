@@ -698,6 +698,11 @@ def profiles():
 
 def biggest_profile():
     """The most capable model that is on disk and fits in memory: highest MONOLITH_RANK, else largest."""
+    try:  # slot mode (Models tab): the default name already points at the strongest slot, ULTRA first
+        if "[monolith-" in open(os.path.join(CONFIG_DIR, "models.ini"), encoding="utf-8").read():
+            return None
+    except OSError:
+        pass
     budget = memory_budget_gb()
     fits = [p for p in profiles() if p["ok"] and p["gb"] <= budget]
     return max(fits, key=lambda p: p["rank"]) if fits else None

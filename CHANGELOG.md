@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.9 (2026-12-10)
+
+- **New Models tab.** Four brain slots, **LOW · MEDIUM · HIGH · ULTRA**. Drag an installed model onto a slot (or pick it from the list) and the brain serves it: each slot shows loaded / loading / idle, with Load now and Unload. The strongest filled slot is the DEFAULT, the name every app already uses (`qwen4`).
+- **The slots reach every chat app.** With any slot filled, the brain runs llama.cpp's router: one server that loads each slot when it is asked for and unloads the least used one when memory runs short. Open WebUI and any OpenAI app see `monolith-low` … `monolith-ultra`; DSH gets them as the **MONOLITH** provider in its model picker (with vision only on models that have their vision file); the agent and the night run use the DEFAULT. Clear every slot to go back to one model.
+- **Everything on disk:** every `.gguf` model in `~/models`, extra drives (`<drive>/monolith/models`) and `MONOLITH_MODELS_DIRS`, split files counted once, with size, quant, context, vision, MTP and whether it fits your cards.
+- **Downloads:** live progress, speed and time left, Pause / Resume. Also shows downloads started with `hf download`.
+- **Library:** search every GGUF repo on Hugging Face, most downloaded first. Each size is marked all-on-GPU, GPU + RAM, or too big for this machine, with the best fit highlighted. One click downloads it (with its vision file) into `~/models`.
+- `monolith models` shows the slots and downloads; `monolith models assign ultra <file>` and the rest of `monolith-models` work from the terminal.
+
 ## 2.8 (2026-12-10)
 
 - **One-command install on a fresh machine.** `./install.sh` now builds the brain engine (latest llama.cpp release, CUDA for your cards or CPU only), picks the biggest Qwen4-35B-A3B that fits your graphics memory plus RAM (Q8 62 GB down to Q2 28 GB), downloads it with its vision file (resumable), and writes speed settings tuned for the machine. Installs curl/git/python3 when missing. The chat app defaults to DeepSeek Harness unless Open WebUI is already there.

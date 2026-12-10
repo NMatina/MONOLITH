@@ -263,7 +263,7 @@ sudo chown -R root:root "$PREFIX"; sudo chmod -R go-w "$PREFIX"
 sudo chmod 755 "$PREFIX"/bin/* "$PREFIX"/tools/* "$PREFIX"/selfdev/*.py "$PREFIX"/agent/*.py "$PREFIX"/dashboard/*.py "$PREFIX"/harness/monolith-harness "$PREFIX"/harness/dsh-want
 sudo install -o root -g root -m 755 "$ROOT/bin/monolith-deploy" /usr/local/sbin/monolith-deploy
 sudo install -o root -g root -m 755 "$ROOT/bin/monolith-update" /usr/local/sbin/monolith-update
-for t in downloads kiwix-get kiwix-progress kiwix-promote kiwix-resume kiwix-status monolith-backup-status; do
+for t in downloads kiwix-get kiwix-progress kiwix-promote kiwix-resume kiwix-status monolith-backup-status monolith-models; do
     sudo ln -sfn "$PREFIX/tools/$t" "/usr/local/bin/$t"
 done
 mkdir -p "$HOME/bin"

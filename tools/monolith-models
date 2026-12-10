@@ -1,0 +1,648 @@
+#!/usr/bin/python3 -I
+"""MONOLITH model manager: the four brain slots (LOW / MEDIUM / HIGH / ULTRA), the models on disk,
+downloads, and the library of models you can get. The dashboard Models tab drives it; it works by hand too.
+
+  monolith-models state                    everything the Models tab shows (JSON)
+  monolith-models assign SLOT PATH|none    put a model in a slot (low, medium, high, ultra)
+  monolith-models load SLOT | unload SLOT  load a slot's model now / free its memory
+  monolith-models library [WORDS]          models on Hugging Face (GGUF), most downloaded first (JSON)
+  monolith-models files REPO               the sizes a repo offers, with what fits this machine (JSON)
+  monolith-models download REPO QUANT      download in the background (resumes), shows in `state`
+  monolith-models cancel JOB               stop a download (the part already here is kept for resume)
+  monolith-models preset                   rewrite the brain's slot file (models.ini) and tell the brain
+  monolith-models fetch JOBFILE            (internal) the download worker
+
+How the slots reach every chat app: when any slot holds a model the brain runs llama.cpp's router,
+one server that serves monolith-low ... monolith-ultra and loads/unloads them as they are asked for.
+Open WebUI and the agent see them in /v1/models; DSH gets them as the "MONOLITH" provider; the
+default model name (qwen4) always points at the strongest slot that holds a model.
+"""
+import json, os, re, shutil, signal, struct, subprocess, sys, time, urllib.parse, urllib.request
+
+HOME = os.environ.get("MONO_HOME") or os.path.expanduser("~")
+CFG_DIR = os.environ.get("MONOLITH_CONFIG_DIR", os.path.join(HOME, ".config", "monolith"))
+SLOTS_FILE = os.path.join(CFG_DIR, "slots.json")
+PRESET = os.path.join(CFG_DIR, "models.ini")
+DATA = os.environ.get("MONO_DATA", os.path.join(HOME, "monolith"))
+JOBS = os.path.join(DATA, "state", "models", "jobs")
+META = os.path.join(DATA, "state", "models", "gguf-meta.json")
+LIB_CACHE = os.path.join(DATA, "state", "models", "library")
+SLOTS = ["low", "medium", "high", "ultra"]
+HF = "https://huggingface.co"
+PARTS = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
+SIDE = re.compile(r"(^|/)(mmproj|mtp-|dflash|eagle|imatrix)", re.I)
+QUANT = re.compile(r"((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4(?:_MOE)?))", re.I)
+
+
+# ------------------------------------------------------------------ small helpers
+def read_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
+
+
+def env():
+    out = {}
+    try:
+        for line in open(os.path.join(CFG_DIR, "monolith.env"), encoding="utf-8"):
+            m = re.match(r'\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)=(.*)$', line)
+            if m:
+                out[m.group(1)] = m.group(2).strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+def brain_url():
+    return "http://127.0.0.1:%s" % (env().get("MONOLITH_PORT") or "18080")
+
+
+def http(path, body=None, timeout=5):
+    req = urllib.request.Request(brain_url() + path, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def hf(path, timeout=30):
+    req = urllib.request.Request(HF + path, headers={"User-Agent": "monolith"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def hardware():
+    if os.environ.get("MONOLITH_FAKE_HW"):
+        return json.loads(os.environ["MONOLITH_FAKE_HW"])
+    gpus = []
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=20).stdout
+        for line in out.strip().splitlines():
+            name, tot, used = [x.strip() for x in line.split(",")]
+            gpus.append({"name": name, "vram_gb": round(int(tot) / 1024, 1), "used_gb": round(int(used) / 1024, 1)})
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    ram = 0
+    for line in open("/proc/meminfo"):
+        if line.startswith("MemTotal:"):
+            ram = round(int(line.split()[1]) / 1024 / 1024, 1)
+    return {"gpus": gpus, "vram_gb": round(sum(g["vram_gb"] for g in gpus), 1), "ram_gb": ram, "cores": os.cpu_count() or 8}
+
+
+def fit(gb, hw):
+    """gpu: all on the graphics cards. mixed: experts in system RAM (slower). no: too big for this machine."""
+    if gb + min(8, max(1.5, hw["vram_gb"] * 0.15)) <= hw["vram_gb"]:  # room left for the context
+        return "gpu"
+    if gb + 6 <= hw["vram_gb"] + hw["ram_gb"] * 0.85 - 6:
+        return "mixed"
+    return "no"
+
+
+# ------------------------------------------------------------------ GGUF header (name, size, context, MTP)
+def gguf_meta(path):
+    """Read the model's own facts from its GGUF header. Stops before the tokenizer, so it is quick."""
+    out = {}
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"GGUF":
+                return out
+            ver, = struct.unpack("<I", f.read(4))
+            if ver < 2:
+                return out
+            _, nkv = struct.unpack("<QQ", f.read(16))
+            fmt = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
+
+            def string():
+                n, = struct.unpack("<Q", f.read(8))
+                return f.read(n).decode("utf-8", "replace")
+
+            def value(t):
+                if t == 8:
+                    return string()
+                if t == 9:
+                    it, n = struct.unpack("<IQ", f.read(12))
+                    if it == 8:
+                        for _ in range(n):
+                            string()
+                        return None
+                    f.seek(n * struct.calcsize("<" + fmt[it]), 1)
+                    return None
+                return struct.unpack("<" + fmt[t], f.read(struct.calcsize("<" + fmt[t])))[0]
+
+            for _ in range(nkv):
+                key = string()
+                if key.startswith("tokenizer."):
+                    break
+                t, = struct.unpack("<I", f.read(4))
+                v = value(t)
+                if v is not None:
+                    out[key] = v
+    except (OSError, struct.error, KeyError, UnicodeDecodeError):
+        pass
+    arch = out.get("general.architecture", "")
+    return {"arch": arch, "name": out.get("general.name") or out.get("general.basename") or "",
+            "size_label": out.get("general.size_label", ""), "ctx_max": out.get(arch + ".context_length") or 0,
+            "experts": out.get(arch + ".expert_count") or 0, "mtp": bool(out.get(arch + ".nextn_predict_layers"))}
+
+
+def meta_cached(path, cache):
+    st = os.stat(path)
+    key = "%s|%d|%d" % (path, st.st_size, int(st.st_mtime))
+    if key not in cache:
+        cache[key] = gguf_meta(path)
+    return cache[key]
+
+
+# ------------------------------------------------------------------ what is on disk
+def roots():
+    dirs = [os.path.join(HOME, "models")]
+    dirs += [d for d in (env().get("MONOLITH_MODELS_DIRS") or os.environ.get("MONOLITH_MODELS_DIRS", "")).split(":") if d]
+    for base in ("/media", "/mnt"):  # extra drives: any <drive>/monolith/models folder
+        try:
+            for user in os.listdir(base):
+                for drive in (os.listdir(os.path.join(base, user)) if os.path.isdir(os.path.join(base, user)) else []):
+                    d = os.path.join(base, user, drive, "monolith", "models")
+                    if os.path.isdir(d):
+                        dirs.append(d)
+                d = os.path.join(base, user, "monolith", "models")
+                if os.path.isdir(d):
+                    dirs.append(d)
+        except OSError:
+            pass
+    seen, out = set(), []
+    for d in dirs:
+        r = os.path.realpath(d)
+        if r not in seen and os.path.isdir(r):
+            seen.add(r)
+            out.append(d)
+    return out
+
+
+def find_mmproj(model):
+    d = os.path.dirname(model)
+    for folder in (d, os.path.dirname(d)):
+        try:
+            names = sorted(n for n in os.listdir(folder) if n.lower().startswith("mmproj") and n.endswith(".gguf"))
+        except OSError:
+            continue
+        pick = [n for n in names if "F16" in n.upper() and "BF16" not in n.upper()] or names
+        if pick:
+            return os.path.join(folder, pick[0])
+    return ""
+
+
+def installed(hw):
+    cache = read_json(META, {})
+    models = []
+    for root in roots():
+        for dirpath, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            groups = {}
+            for n in files:
+                if not n.endswith(".gguf") or SIDE.search(n):
+                    continue
+                m = PARTS.search(n)
+                key = n[:m.start()] if m else n[:-5]
+                groups.setdefault(key, []).append(n)
+            for key, names in groups.items():
+                names.sort()
+                first = os.path.join(dirpath, names[0])
+                m = PARTS.search(names[0])
+                total = int(m.group(2)) if m else 1
+                gb = sum(os.path.getsize(os.path.join(dirpath, n)) for n in names) / 1e9
+                q = QUANT.findall(key)
+                info = meta_cached(first, cache)
+                models.append({"path": first, "file": names[0], "folder": dirpath, "root": root, "key": key,
+                               "title": info.get("name") or key, "quant": q[-1].upper() if q else "",
+                               "gb": round(gb, 1), "parts": len(names), "parts_total": total,
+                               "complete": len(names) == total, "vision": bool(find_mmproj(first)),
+                               "arch": info.get("arch"), "size_label": info.get("size_label"),
+                               "ctx_max": info.get("ctx_max"), "mtp": info.get("mtp"), "fit": fit(gb, hw)})
+    write_json(META, cache)
+    models.sort(key=lambda x: -x["gb"])
+    return models
+
+
+# ------------------------------------------------------------------ slots and the brain's router file
+def slots():
+    s = read_json(SLOTS_FILE, {})
+    return {k: s.get(k) or None for k in SLOTS}
+
+
+def top_slot(s=None):
+    s = s or slots()
+    for k in reversed(SLOTS):
+        if s.get(k):
+            return k
+    return None
+
+
+def write_preset():
+    """models.ini for llama.cpp's router: one section per filled slot, tuned for this machine."""
+    s, hw, e = slots(), hardware(), env()
+    if not top_slot(s):
+        try:
+            os.unlink(PRESET)
+        except OSError:
+            pass
+        return None
+    cache = read_json(META, {})
+    small_gpu = max([g["vram_gb"] for g in hw["gpus"]] or [0]) < 12
+    alias = e.get("MONOLITH_ALIAS") or "qwen4"
+    top = top_slot(s)
+    lines = ["; written by monolith-models from slots.json. Edit the slots in the dashboard Models tab.",
+             "version = 1", "", "[*]", "jinja = true",
+             *(["ctx-size = %s" % e["MONOLITH_CTX"]] if (e.get("MONOLITH_CTX") or "").isdigit() else
+               ["fit = on", "fit-ctx = %s" % (e.get("MONOLITH_CTX_MIN") or 16384)]),
+             "threads = %s" % (e.get("MONOLITH_THREADS") or max(4, min(16, hw["cores"]))),
+             "cache-type-k = q8_0", "cache-type-v = q8_0", "cache-reuse = 256", "stop-timeout = 20", ""]
+    for k in SLOTS:
+        path = s.get(k)
+        if not path or not os.path.exists(path):
+            continue
+        gb = sum(os.path.getsize(os.path.join(os.path.dirname(path), n)) for n in os.listdir(os.path.dirname(path))
+                 if n.endswith(".gguf") and not SIDE.search(n) and PARTS.sub("", n) == PARTS.sub("", os.path.basename(path))) / 1e9
+        info = meta_cached(path, cache)
+        lines += ["[monolith-%s]" % k, "model = %s" % path]
+        if k == top:
+            lines += ["alias = %s" % alias, "load-on-startup = true"]
+        mm = find_mmproj(path)
+        if mm and e.get("MONOLITH_MMPROJ") != "off":
+            lines.append("mmproj = %s" % mm)
+            if small_gpu and e.get("MONOLITH_MMPROJ_GPU") != "1":
+                lines.append("no-mmproj-offload = true")
+        if not hw["gpus"]:
+            lines += ["batch-size = 2048", "ubatch-size = 512"]
+        elif fit(gb, hw) == "gpu":
+            lines += ["n-gpu-layers = 99", "batch-size = 4096", "ubatch-size = 2048"]
+        else:
+            lines += ["n-gpu-layers = 99", "batch-size = 4096", "ubatch-size = 1024"] + (["n-cpu-moe = 99"] if info.get("experts") else [])
+        if info.get("mtp") and hw["gpus"]:
+            lines += ["spec-type = draft-mtp", "spec-draft-n-max = 2"]
+        lines.append("")
+    os.makedirs(CFG_DIR, exist_ok=True)
+    with open(PRESET + ".tmp", "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    os.replace(PRESET + ".tmp", PRESET)
+    write_json(META, cache)
+    return PRESET
+
+
+def router_running():
+    try:
+        return http("/props", timeout=3).get("role") == "router"
+    except Exception:
+        return False
+
+
+def sync_harness():
+    """DSH learns the slots from the harness (it writes the MONOLITH provider into DSH's settings)."""
+    h = shutil.which("monolith-harness") or "/opt/monolith/harness/monolith-harness"
+    if os.access(h, os.X_OK):
+        subprocess.run([h, "apply"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+
+
+def restart_brain():
+    for cmd in (["sudo", "-n", "systemctl", "restart", "monolith-brain"],):
+        try:
+            if subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return False
+
+
+def assign(slot, path):
+    slot = slot.lower()
+    if slot not in SLOTS:
+        sys.exit("slot must be one of: " + ", ".join(SLOTS))
+    s = slots()
+    was_router = bool(top_slot(s))
+    if path in ("none", "", "-"):
+        s[slot] = None
+    else:
+        path = os.path.abspath(os.path.expanduser(path))
+        if os.path.isdir(path):
+            ms = [m for m in installed(hardware()) if m["folder"] == path]
+            if not ms:
+                sys.exit("no model in %s" % path)
+            path = ms[0]["path"]
+        if not (os.path.isfile(path) and path.endswith(".gguf")):
+            sys.exit("not a .gguf model: %s" % path)
+        if not any(os.path.realpath(path).startswith(os.path.realpath(r) + os.sep) for r in roots()):
+            sys.exit("models must live in one of: %s" % ", ".join(roots()))
+        s[slot] = path
+    os.makedirs(CFG_DIR, exist_ok=True)
+    write_json(SLOTS_FILE, s)
+    write_preset()
+    sync_harness()
+    # the router re-reads its file on ?reload=1; switching between one model and the router needs a restart
+    if was_router and top_slot(s) and router_running():
+        try:
+            http("/models?reload=1", timeout=10)
+            how = "reloaded"
+            try:  # a reload drops changed models: bring the default back so the first chat is quick
+                http("/models/load", {"model": "monolith-" + top_slot(s)}, timeout=10)
+            except Exception:
+                pass
+        except Exception:
+            how = "restarted" if restart_brain() else "restart needed (monolith restart)"
+    else:
+        how = "restarted" if restart_brain() else "restart needed (monolith restart)"
+    # DSH reads its model list at start: restart it if it is running
+    try:
+        if subprocess.run(["systemctl", "is-active", "--quiet", "monolith-harness"], timeout=10).returncode == 0:
+            subprocess.run(["sudo", "-n", "systemctl", "restart", "monolith-harness"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return {"slots": s, "brain": how}
+
+
+def load(slot, on=True):
+    try:
+        return http("/models/load" if on else "/models/unload", {"model": "monolith-" + slot.lower()}, timeout=30)
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def brain_models():
+    """What the running brain has: router mode lists every slot with loaded / loading / unloaded."""
+    out = {}
+    try:
+        for m in http("/models", timeout=3).get("data", []):
+            st = m.get("status") or {}
+            out[m.get("id")] = {"status": st.get("value") if isinstance(st, dict) else st, "memory": m.get("memory"),
+                                "failed": isinstance(st, dict) and st.get("failed")}
+    except Exception:
+        pass
+    if not out:
+        try:  # single-model mode
+            for m in http("/v1/models", timeout=3).get("data", []):
+                out[m.get("id")] = {"status": "loaded"}
+        except Exception:
+            pass
+    return out
+
+
+# ------------------------------------------------------------------ library (Hugging Face)
+def library(words=""):
+    q = urllib.parse.urlencode({"search": words or "", "filter": "gguf", "sort": "downloads", "direction": "-1",
+                                "limit": "60", "full": "false"})
+    path = os.path.join(LIB_CACHE, re.sub(r"[^a-z0-9]+", "_", (words or "top").lower())[:60] + ".json")
+    cached = read_json(path, None)
+    if cached and time.time() - cached.get("at", 0) < 6 * 3600:
+        return cached
+    try:
+        rows = hf("/api/models?" + q)
+    except Exception as e:
+        return cached or {"error": "could not reach Hugging Face: %s" % e, "models": []}
+    out = {"at": time.time(), "models": [{"repo": r.get("id") or r.get("modelId"), "downloads": r.get("downloads", 0),
+                                         "likes": r.get("likes", 0), "updated": r.get("lastModified", "")[:10],
+                                         "tags": [t for t in r.get("tags", []) if t in ("vision", "image-text-to-text", "code", "reasoning")]}
+                                        for r in rows if (r.get("id") or r.get("modelId"))]}
+    write_json(path, out)
+    return out
+
+
+def repo_files(repo):
+    """The sizes a repo offers: quant -> files (split parts grouped, folders grouped), plus side files."""
+    tree = hf("/api/models/%s/tree/main?recursive=true" % repo)
+    quants, side = {}, []
+    for f in tree:
+        p = f.get("path", "")
+        if f.get("type") != "file" or not p.endswith(".gguf") or ".." in p.split("/") or p.startswith("/"):
+            continue
+        size = (f.get("lfs") or {}).get("size") or f.get("size") or 0
+        if SIDE.search(p):
+            side.append({"path": p, "gb": round(size / 1e9, 2)})
+            continue
+        if "/" in p:
+            key = p.split("/")[0]
+        else:
+            q = QUANT.findall(PARTS.sub(".gguf", p)[:-5])
+            key = q[-1] if q else PARTS.sub("", p)[:-5]
+        e = quants.setdefault(key, {"quant": key, "files": [], "bytes": 0})
+        e["files"].append({"path": p, "size": size})
+        e["bytes"] += size
+    hw = hardware()
+    rows = []
+    for e in quants.values():
+        gb = e["bytes"] / 1e9
+        rows.append({"quant": e["quant"], "gb": round(gb, 1), "files": len(e["files"]), "fit": fit(gb, hw)})
+    rows.sort(key=lambda r: -r["gb"])
+    best = next((r["quant"] for r in rows if r["fit"] == "gpu"), None) or next((r["quant"] for r in rows if r["fit"] == "mixed"), None)
+    return {"repo": repo, "quants": rows, "side": side, "best": best, "hw": hw, "_raw": quants}
+
+
+# ------------------------------------------------------------------ downloads (background, resumable)
+def download(repo, quant, dest_root=None):
+    info = repo_files(repo)
+    q = info["_raw"].get(quant)
+    if not q:
+        sys.exit("%s has no size called %s. It has: %s" % (repo, quant, ", ".join(info["_raw"])))
+    dest = os.path.join(dest_root or roots()[0], repo.split("/")[-1].lower().replace("-gguf", ""))
+    files = list(q["files"])
+    mm = [s for s in info["side"] if re.search(r"mmproj.*F16", s["path"], re.I) and "BF16" not in s["path"].upper()]
+    if mm:
+        files.append({"path": mm[0]["path"], "size": int(mm[0]["gb"] * 1e9)})
+    need = sum(f["size"] for f in files) / 1e9
+    os.makedirs(dest, exist_ok=True)
+    free = shutil.disk_usage(dest).free / 1e9
+    if need > free + 0.5:
+        sys.exit("not enough disk space in %s: needs %.1f GB, %.1f GB free" % (dest, need, free))
+    jid = "%d-%s" % (time.time(), re.sub(r"[^A-Za-z0-9]+", "-", quant))
+    job = {"id": jid, "repo": repo, "quant": quant, "dest": dest, "files": files, "total": sum(f["size"] for f in files),
+           "done": 0, "rate": 0, "state": "queued", "started": time.time()}
+    os.makedirs(JOBS, exist_ok=True)
+    path = os.path.join(JOBS, jid + ".json")
+    write_json(path, job)
+    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "fetch", path], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=open(os.path.join(JOBS, jid + ".log"), "w"))
+    return job
+
+
+def fetch(path):
+    job = read_json(path, None)
+    job.update(state="downloading", pid=os.getpid())
+    write_json(path, job)
+    stop = {"now": False}
+    signal.signal(signal.SIGTERM, lambda *a: stop.update(now=True))
+    t0, last, start = time.time(), 0, None
+    try:
+        prev = 0  # bytes of the files already finished
+        for f in job["files"]:
+            out = os.path.join(job["dest"], f["path"])
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            part = out + ".part"
+            if os.path.exists(out) and os.path.getsize(out) == f["size"]:
+                prev += f["size"]
+                continue
+            have = os.path.getsize(part) if os.path.exists(part) else 0
+            hdr = {"User-Agent": "monolith"}
+            if have:
+                hdr["Range"] = "bytes=%d-" % have
+            req = urllib.request.Request("%s/%s/resolve/main/%s" % (HF, job["repo"], urllib.parse.quote(f["path"])), headers=hdr)
+            with urllib.request.urlopen(req, timeout=60) as r, open(part, "ab" if have and r.status == 206 else "wb") as fh:
+                if r.status != 206:
+                    fh.truncate(0)
+                while not stop["now"]:
+                    chunk = r.read(4 << 20)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    if time.time() - last > 2:
+                        last = time.time()
+                        done = prev + fh.tell()
+                        if start is None:
+                            start = (done, last)
+                        job.update(done=done, rate=(done - start[0]) / max(1, last - start[1]), file=f["path"])
+                        write_json(path, job)
+            if stop["now"]:
+                job.update(state="cancelled")
+                write_json(path, job)
+                return
+            if f["size"] and os.path.getsize(part) != f["size"]:
+                raise OSError("%s stopped early; press Resume" % f["path"])
+            os.replace(part, out)
+            prev += f["size"]
+        job.update(state="done", done=job["total"], finished=time.time())
+    except Exception as e:
+        job.update(state="failed", error=str(e))
+    write_json(path, job)
+
+
+def jobs():
+    out = []
+    try:
+        names = sorted(os.listdir(JOBS))
+    except OSError:
+        names = []
+    for n in names:
+        if not n.endswith(".json"):
+            continue
+        j = read_json(os.path.join(JOBS, n), None)
+        if not j:
+            continue
+        if j.get("state") == "downloading" and j.get("pid"):
+            try:
+                os.kill(j["pid"], 0)
+            except OSError:
+                j["state"] = "stopped"
+        if j.get("state") == "done" and time.time() - j.get("finished", 0) > 3 * 86400:
+            continue
+        j.pop("files", None)
+        out.append(j)
+    return out + hf_partial()
+
+
+def hf_partial():
+    """Downloads started outside MONOLITH (hf download): .incomplete files in the Hugging Face cache or a model folder."""
+    out = []
+    places = [os.path.join(HOME, ".cache", "huggingface", "hub")] + roots()
+    for root in places:
+        for dirpath, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d != "blobs" or "huggingface" in root]
+            for n in files:
+                if n.endswith(".incomplete"):
+                    p = os.path.join(dirpath, n)
+                    try:
+                        st = os.stat(p)
+                    except OSError:
+                        continue
+                    active = time.time() - st.st_mtime < 60
+                    out.append({"id": "hf:" + p, "repo": dirpath.replace(root, "").strip("/") or os.path.basename(root),
+                                "quant": n[:-11][:40], "done": st.st_size, "total": 0, "external": True,
+                                "state": "downloading" if active else "stopped"})
+    return out
+
+
+def cancel(jid):
+    p = os.path.join(JOBS, jid + ".json")
+    j = read_json(p, None)
+    if not j:
+        sys.exit("no such download")
+    if j.get("pid"):
+        try:
+            os.kill(j["pid"], signal.SIGTERM)
+        except OSError:
+            pass
+    j["state"] = "cancelled"
+    write_json(p, j)
+    return j
+
+
+def resume(jid):
+    p = os.path.join(JOBS, jid + ".json")
+    j = read_json(p, None)
+    if not j:
+        sys.exit("no such download")
+    j.update(state="queued", error=None)
+    write_json(p, j)
+    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "fetch", p], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=open(p[:-5] + ".log", "a"))
+    return j
+
+
+def state():
+    hw = hardware()
+    s = slots()
+    have = brain_models()
+    alias = env().get("MONOLITH_ALIAS") or "qwen4"
+    router = bool(top_slot(s))
+    slot_rows = []
+    for k in SLOTS:
+        name = "monolith-" + k
+        b = have.get(name) or {}
+        slot_rows.append({"slot": k, "name": name, "path": s[k], "missing": bool(s[k]) and not os.path.exists(s[k]),
+                          "status": b.get("status") or ("unloaded" if s[k] else "empty"), "failed": b.get("failed"),
+                          "memory": b.get("memory"), "default": k == top_slot(s)})
+    single = None
+    if not router:  # before any slot is set, the one brain model counts as the default
+        e = env()
+        single = {"path": e.get("MONOLITH_MODEL"), "alias": alias, "loaded": bool(have)}
+    return {"hw": hw, "slots": slot_rows, "router": router, "single": single, "alias": alias,
+            "installed": installed(hw), "downloads": jobs(), "roots": roots()}
+
+
+def main(a):
+    cmd = a[0] if a else ""
+    if cmd == "state":
+        out = state()
+    elif cmd == "assign" and len(a) == 3:
+        out = assign(a[1], a[2])
+    elif cmd in ("load", "unload") and len(a) == 2:
+        out = load(a[1], cmd == "load")
+    elif cmd == "library":
+        out = library(" ".join(a[1:]))
+    elif cmd == "files" and len(a) == 2:
+        out = repo_files(a[1])
+        out.pop("_raw")
+    elif cmd == "download" and len(a) in (3, 4):
+        out = download(a[1], a[2], a[3] if len(a) == 4 else None)
+    elif cmd == "cancel" and len(a) == 2:
+        out = cancel(a[1])
+    elif cmd == "resume" and len(a) == 2:
+        out = resume(a[1])
+    elif cmd == "preset":
+        out = {"preset": write_preset()}
+        sync_harness()
+    elif cmd == "fetch" and len(a) == 2:
+        return fetch(a[1])
+    else:
+        sys.exit(__doc__)
+    print(json.dumps(out, indent=1, default=str))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

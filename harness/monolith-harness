@@ -97,15 +97,44 @@ def save_state(st):
     write_atomic(STATE, json.dumps(st, indent=2) + "\n")
 
 
+SLOT_NAMES = ["low", "medium", "high", "ultra"]
+
+
+def slots():
+    """The Models tab's slots that hold a model (low..ultra), from ~/.config/monolith/slots.json."""
+    s = read_json(os.path.join(HOME, ".config", "monolith", "slots.json"), {}) or {}
+    return [k for k in SLOT_NAMES if s.get(k)], s
+
+
 def brain():
     env = read_env(os.path.join(HOME, ".config", "monolith", "monolith.env"))
     url = (CFG.get("MONOLITH_BRAIN_URL") or "http://127.0.0.1:%s" % (env.get("MONOLITH_PORT") or "18080")).rstrip("/")
     if url.endswith("/v1"):
         url = url[:-3]
+    alias = env.get("MONOLITH_ALIAS") or "qwen4"
     ctx = env.get("MONOLITH_CTX") or "auto"
-    if not ctx.isdigit():  # auto: ask the brain what it actually got
+    filled, _ = slots()
+    if filled:  # slot mode: the default name points at the strongest slot; ask that one
+        ctx = str(model_ctx(url, "monolith-" + filled[-1]))
+    elif not ctx.isdigit():  # auto: ask the brain what it actually got
         ctx = str(brain_ctx(url) or read_json(os.path.join(STATE_DIR, "ctx.json"), {}).get("n_ctx") or 16384)
-    return url, env.get("MONOLITH_ALIAS") or "qwen4", int(ctx)
+    return url, alias, int(ctx)
+
+
+def model_ctx(url, name):
+    """Context of one slot model: measured when it is loaded, remembered after, 32K before the first load."""
+    import urllib.request
+    seen = read_json(os.path.join(STATE_DIR, "ctx.json"), {}) or {}
+    try:
+        with urllib.request.urlopen(url + "/props?autoload=false&model=" + name, timeout=3) as r:
+            p = json.load(r)
+        n = (p.get("default_generation_settings") or {}).get("n_ctx") or p.get("n_ctx")
+        if n:
+            seen[name] = int(n)
+            write_atomic(os.path.join(STATE_DIR, "ctx.json"), json.dumps(seen) + "\n")
+    except Exception:
+        pass
+    return int(seen.get(name) or 32768)
 
 
 def brain_ctx(url, wait=0):
@@ -116,15 +145,32 @@ def brain_ctx(url, wait=0):
         try:
             with urllib.request.urlopen(url.rstrip("/") + "/props", timeout=3) as r:
                 p = json.load(r)
+            if p.get("role") == "router":
+                return None
             n = (p.get("default_generation_settings") or {}).get("n_ctx") or p.get("n_ctx")
             if n:
-                write_atomic(os.path.join(STATE_DIR, "ctx.json"), json.dumps({"n_ctx": int(n)}) + "\n")
+                seen = read_json(os.path.join(STATE_DIR, "ctx.json"), {}) or {}
+                seen["n_ctx"] = int(n)
+                write_atomic(os.path.join(STATE_DIR, "ctx.json"), json.dumps(seen) + "\n")
                 return int(n)
         except Exception:
             pass
         if time.time() >= end:
             return None
         time.sleep(3)
+
+
+def slot_models(url):
+    """DSH model rows for every filled slot: name, context, and whether it reads images."""
+    filled, paths = slots()
+    rows = []
+    for k in filled:
+        path = paths[k]
+        title = re.sub(r"-\d{5}-of-\d{5}$", "", os.path.basename(path)[:-5])
+        d = os.path.dirname(path)
+        vision = any(n.lower().startswith("mmproj") for folder in (d, os.path.dirname(d)) if os.path.isdir(folder) for n in os.listdir(folder))
+        rows.append({"id": "monolith-" + k, "name": "%s · %s" % (k.upper(), title), "ctx": model_ctx(url, "monolith-" + k), "vision": vision})
+    return rows
 
 
 def dsh_env():
@@ -189,6 +235,23 @@ def apply(st=None, cat=None):
                   "    thinkingBudgets:", "      low: 2048", "      high: 4096", "      xhigh: 8192",
                   "    defaultEffort: high",
                   "- id: agent-default-model", "  config:", "    provider: qwen38", "    model: %s" % alias]
+    # Slots (Models tab): every filled slot is a model in DSH's picker, under the MONOLITH provider
+    rows = slot_models(brain()[0])
+    if rows:
+        block += ["- id: llm-pi-ai", "  config:", "    providers:", "      monolith:", "        displayName: MONOLITH",
+                  "        api: openai-completions", "        baseURL: http://127.0.0.1:%d/v1" % PROXY_PORT,
+                  "        defaultInput: [text]",
+                  "        compat:", "          supportsStore: false", "          supportsDeveloperRole: false",
+                  "          supportsReasoningEffort: true", "          supportsUsageInStreaming: true",
+                  "          maxTokensField: max_tokens",
+                  "        thinkingBudgets:", "          low: 2048", "          high: 4096", "          xhigh: 8192",
+                  "        models:"]
+        for r in reversed(rows):  # strongest first
+            block += ["          - id: %s" % r["id"], "            name: %s" % json.dumps(r["name"], ensure_ascii=False),
+                      "            contextWindow: %d" % r["ctx"],
+                      "            input: [%s]" % ("text, image" if r["vision"] else "text"),
+                      "            reasoningEfforts:", "              'off': none", "              low: low",
+                      "              high: high", "              xhigh: xhigh"]
     block.append(END)
     path = os.path.join(PROFILE, "cordis.patch.yml")
     try:
@@ -201,7 +264,7 @@ def apply(st=None, cat=None):
     if not re.search(r"^\s*-", text, flags=re.M):
         text += "[]\n"  # DSH needs a YAML list even when there is nothing in it
     write_atomic(path, text)
-    return {"bundles": bundles, "model": qwen_on}
+    return {"bundles": bundles, "model": qwen_on, "slots": [r["id"] for r in rows]}
 
 
 def url():
@@ -426,26 +489,26 @@ def wait_for_brain(host, limit=300):
         time.sleep(3)
 
 
-VISION = {"known": False, "on": True}
+VISION = {}
 
 
-def brain_sees(host):
-    """Does the brain read images? (llama-server reports it in /props once the model is loaded)"""
-    import http.client
-    if VISION["known"]:
-        return VISION["on"]
+def brain_sees(host, model=""):
+    """Does this model read images? (llama-server reports it in /props once the model is loaded)"""
+    import http.client, urllib.parse
+    if model in VISION:
+        return VISION[model]
     try:
         c = http.client.HTTPConnection(host, timeout=5)
-        c.request("GET", "/props")
+        c.request("GET", "/props" + ("?autoload=false&model=" + urllib.parse.quote(model) if model else ""))
         r = c.getresponse()
         if r.status == 200:
             props = json.loads(r.read() or b"{}")
-            mods = props.get("modalities") or {}
-            VISION.update(known=True, on=bool(mods.get("vision", False)))
+            if props.get("role") != "router":
+                VISION[model] = bool((props.get("modalities") or {}).get("vision", False))
         c.close()
     except (OSError, ValueError):
         pass
-    return VISION["on"]
+    return VISION.get(model, True)
 
 
 def strip_images(body):
@@ -494,7 +557,11 @@ def relay(signature):
             if body and self.command == "POST" and self.path.endswith("/chat/completions"):
                 body = fix_effort(body)
                 wait_for_brain(host)
-                if b'image' in body and not brain_sees(host):
+                try:
+                    model = json.loads(body).get("model") or ""
+                except ValueError:
+                    model = ""
+                if b'image' in body and not brain_sees(host, model):
                     body = strip_images(body)
             hdrs = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "content-length",
                                                                              "transfer-encoding", "keep-alive")}
@@ -547,7 +614,7 @@ def run():
     if profile_pkg() is None:
         setup()
     env = read_env(os.path.join(HOME, ".config", "monolith", "monolith.env"))
-    if not (env.get("MONOLITH_CTX") or "auto").isdigit():  # auto context: wait for the brain to say how much it got
+    if not (env.get("MONOLITH_CTX") or "auto").isdigit() and not slots()[0]:  # auto context: wait for the brain to say how much it got
         base = (CFG.get("MONOLITH_BRAIN_URL") or "http://127.0.0.1:%s" % (env.get("MONOLITH_PORT") or "18080")).rstrip("/")
         brain_ctx(base[:-3] if base.endswith("/v1") else base, wait=300)
     applied = apply()

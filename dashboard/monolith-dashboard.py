@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 2.8 · 2026-12-10"
-RELEASE = "2.8"
+VERSION = "MONOLITH 2.9 · 2026-12-10"
+RELEASE = "2.9"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -38,6 +38,78 @@ def harness_call(*args):
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout).strip()[-400:] or "monolith-harness failed")
     return json.loads(r.stdout or "{}")
+
+
+MODELS_TOOL = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "tools", "monolith-models")
+REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+MODELS_LOCK = threading.Lock()
+
+
+def models_query(*args, timeout=120):
+    """Run the model manager as the MONOLITH user and return its JSON answer (errors come back as {"error"})."""
+    cmd = [MODELS_TOOL, *args]
+    if os.geteuid() == 0:
+        cmd = ["runuser", "-u", USER, "--", *cmd]
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout,
+                           env={**os.environ, "HOME": HOME, "MONO_HOME": HOME, "MONO_DATA": DATA})
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"error": str(e)}
+    if r.returncode:
+        return {"error": (r.stderr or r.stdout).strip().splitlines()[-1][:300] if (r.stderr or r.stdout).strip() else "monolith-models failed"}
+    try:
+        return json.loads(r.stdout or "{}")
+    except ValueError:
+        return {"error": "monolith-models gave no answer"}
+
+
+def models_state():
+    st = dict(cached("models_state", 2, lambda: models_query("state", timeout=60)))
+
+    def har():
+        try:
+            hs = harness_call("state")
+            return {"chat": hs.get("chat"), "dsh_installed": hs.get("installed")}
+        except Exception:
+            return {"chat": chat_mode(), "dsh_installed": False}
+    st["harness"] = cached("models_harness", 15, har)
+    return st
+
+
+def models_act(body):
+    act = str(body.get("act", ""))
+    slot = str(body.get("slot", ""))
+    if act in ("assign", "load", "unload") and slot not in ("low", "medium", "high", "ultra"):
+        return {"msg": "unknown slot"}
+    if act == "assign":
+        path = str(body.get("path", ""))
+        if path != "none" and not (path.startswith("/") and path.endswith(".gguf") and "\n" not in path):
+            return {"msg": "pick an installed model"}
+        with MODELS_LOCK:
+            r = models_query("assign", slot, path, timeout=180)
+        _TTL.pop("models_state", None)
+        if r.get("error"):
+            return {"msg": "could not set it: " + r["error"]}
+        return {"msg": "%s %s · brain %s" % (slot.upper(), "cleared" if path == "none" else "set", r.get("brain", ""))}
+    if act in ("load", "unload"):
+        r = models_query(act, slot, timeout=60)
+        return {"msg": ("%s %s" % (slot.upper(), "loading" if act == "load" else "unloaded")) if r.get("success") else
+                "the brain said no: %s" % (r.get("error") or (r.get("message") or r))}
+    if act == "download":
+        repo, quant = str(body.get("repo", "")), str(body.get("quant", ""))
+        if not REPO_RE.fullmatch(repo) or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", quant):
+            return {"msg": "bad repo or size"}
+        r = models_query("download", repo, quant, timeout=120)
+        if r.get("error"):
+            return {"msg": "could not start: " + r["error"]}
+        return {"ok": True, "msg": "⬇ downloading %s %s (%.1f GB)" % (repo, quant, (r.get("total") or 0) / 1e9)}
+    if act in ("cancel", "resume"):
+        jid = str(body.get("id", ""))
+        if not re.fullmatch(r"[0-9]{1,12}-[A-Za-z0-9-]{1,80}", jid):
+            return {"msg": "unknown download"}
+        r = models_query(act, jid, timeout=30)
+        return {"msg": r.get("error") or ("paused (the part already here is kept)" if act == "cancel" else "resuming")}
+    return {"msg": "unknown action"}
 
 
 def harness_state():
@@ -113,6 +185,13 @@ def brain_info():
         return BRAIN["info"]
     env = _brain_env()
     model = env.get("MONOLITH_MODEL", "").replace("$HOME", HOME)
+    try:  # slot mode: the default is the strongest filled slot
+        sl = json.load(open(os.path.join(HOME, ".config", "monolith", "slots.json")))
+        top = next((sl[k] for k in ("ultra", "high", "medium", "low") if sl.get(k)), None)
+        if top:
+            model = top
+    except (OSError, ValueError, AttributeError):
+        pass
     size = 0
     try:
         files = sorted(glob.glob(os.path.join(model, "**", "*.gguf"), recursive=True)) if os.path.isdir(model) else [model]
@@ -146,6 +225,15 @@ def brain_state():
         state = "loading" if e.code == 503 else "down"
     except (OSError, ValueError):
         state = "down"
+    if state == "ok":  # slot mode: the router answers at once; the default model may still be loading
+        try:
+            with urllib.request.urlopen(base + "/models", timeout=2) as r:
+                ms = json.load(r).get("data") or []
+            sts = [(m.get("status") or {}).get("value") for m in ms if isinstance(m.get("status"), dict)]
+            if "loading" in sts:
+                state = "loading"
+        except (OSError, ValueError, AttributeError):
+            pass
     elapsed = None
     try:
         mono = int(subprocess.run(["systemctl", "show", "-p", "ExecMainStartTimestampMonotonic", "--value", "monolith-brain"],
@@ -171,6 +259,9 @@ def brain_state():
         try:
             with urllib.request.urlopen(base + "/props", timeout=2) as r:
                 p = json.load(r)
+            if p.get("role") == "router":
+                with urllib.request.urlopen(base + "/props?autoload=false&model=" + quote(brain_info().get("alias") or "qwen4"), timeout=2) as r:
+                    p = json.load(r)
             BRAIN["n_ctx"] = (p.get("default_generation_settings") or {}).get("n_ctx") or p.get("n_ctx")
         except (OSError, ValueError):
             pass
@@ -1534,23 +1625,54 @@ body{background:#0d1117;color:#c9d1d9;font:clamp(11px,0.72vw,14px) var(--font,ui
 .pane iframe{display:block;width:100%;height:100%;border:0;background:#fff}
 /* models tab: installed Ollama models, read-only */
 #pane-models.act{display:flex;flex-direction:column}
-.mdl-wrap{flex:1;min-height:0;display:flex;flex-direction:column;padding:14px 16px}
-.mdl-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}
-.mdl-head input{background:#0d1117;border:var(--bw,1px) solid #30363d;color:#e6edf3;border-radius:calc(6px*var(--rk,1));padding:.3em .7em}
-.mdl-scroll{flex:1;min-height:0;overflow:auto}
-.mdl-empty{text-align:center;color:#8b949e;padding:6em 2em}
-.mdl-empty .sdi{font-size:3em;margin-bottom:.3em}
-.mdl-row{border:var(--bw,1px) solid #30363d;border-radius:calc(10px*var(--rk,1));padding:11px 13px;margin-bottom:9px;background:#0d1117}
-.mdl-row.fit{border-color:#3fb95066}
-.mdl-row.hidden{display:none}
-.mdl-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.mdl-top b{color:#e6edf3;font-size:1em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mdl-family{color:#a371f7;font-size:.8em}
-.mdl-fit{font-size:.72em;padding:2px 7px;border-radius:calc(4px*var(--rk,1));letter-spacing:.04em;font-weight:600}
-.mdl-fit.ok{color:#3fb950;background:rgba(63,185,80,.12);border:var(--bw,1px) solid #3fb95066}
-.mdl-fit.no{color:#ff5f6d;background:rgba(255,95,109,.10);border:var(--bw,1px) solid #ff5f6d66}
-.mdl-sub{color:#8b949e;font-size:.82em;margin:.5em 0 .6em}
-.mdl-sub .g{color:#8b949e}
+.mdl-wrap{flex:1;min-height:0;display:flex;flex-direction:column;padding:14px 16px;--ma:var(--dk-acc,#58d6ff)}
+.mdl-head{display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.mdl-head b{letter-spacing:.08em}
+.mdl-head input{max-width:340px;background:#0d1117;border:var(--bw,1px) solid #30363d;color:#e6edf3;border-radius:calc(6px*var(--rk,1));padding:.35em .8em;min-width:240px}
+.mdl-views{display:flex;gap:4px;margin-left:auto}
+.mdl-views button{background:#0d1117;border:1px solid #30363d;color:#8b949e;border-radius:6px;padding:.35em .9em;cursor:pointer;font-weight:600;letter-spacing:.04em}
+.mdl-views button.on{color:#0d1117;background:var(--ma);border-color:var(--ma)}
+.mdl-scroll{flex:1;min-height:0;overflow:auto;padding-right:4px}
+.mdl-h{font-size:.78em;letter-spacing:.14em;color:#8b949e;margin:16px 0 8px;display:flex;align-items:center;gap:8px}
+.mdl-h:after{content:"";flex:1;height:1px;background:linear-gradient(90deg,#30363d,transparent)}
+.mslots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media (max-width:1000px){.mslots{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.mslot{--sc:#3fb950;position:relative;border:1px solid color-mix(in srgb,var(--sc) 45%,#30363d);border-radius:12px;padding:12px 13px 11px;min-height:150px;
+ background:linear-gradient(160deg,color-mix(in srgb,var(--sc) 12%,#0d1117),#0d1117 60%);display:flex;flex-direction:column;gap:6px;transition:transform .15s,box-shadow .15s}
+.mslot[data-s=medium]{--sc:#58d6ff}.mslot[data-s=high]{--sc:#a371f7}.mslot[data-s=ultra]{--sc:#ff5fa2}
+.mslot.drop{transform:scale(1.03);box-shadow:0 0 0 2px var(--sc),0 0 24px color-mix(in srgb,var(--sc) 50%,transparent)}
+.mslot .tier{font-weight:800;letter-spacing:.2em;color:var(--sc);font-size:1.05em;display:flex;align-items:center;gap:8px}
+.mslot .tier .bars{display:flex;gap:2px;align-items:flex-end}.mslot .tier .bars i{width:4px;background:#30363d;border-radius:1px}
+.mslot .tier .bars i.on{background:var(--sc)}
+.mslot .mname{color:#e6edf3;font-weight:600;word-break:break-word;line-height:1.25}
+.mslot .empty{color:#6e7681;font-style:italic;flex:1;display:flex;align-items:center;justify-content:center;border:1px dashed #30363d;border-radius:8px;padding:8px;text-align:center}
+.mslot .acts{display:flex;gap:5px;margin-top:auto;flex-wrap:wrap}
+.mslot select{flex:1;min-width:0;background:#0d1117;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:.25em}
+.mbtn{background:#161b22;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:.28em .7em;cursor:pointer;font-size:.85em;white-space:nowrap}
+.mbtn:hover{border-color:var(--ma);color:#fff}.mbtn.go{border-color:var(--ma);color:var(--ma)}.mbtn:disabled{opacity:.4;cursor:default}
+.mchip{display:inline-block;font-size:.72em;padding:1px 7px;border-radius:4px;border:1px solid #30363d;color:#8b949e;margin:0 3px 3px 0;letter-spacing:.03em}
+.mchip.loaded{color:#3fb950;border-color:#3fb95088;background:rgba(63,185,80,.1)}
+.mchip.loading{color:#d29922;border-color:#d2992288;animation:mpulse 1.2s infinite}
+.mchip.bad{color:#ff5f6d;border-color:#ff5f6d88}.mchip.def{color:#0d1117;background:var(--sc,var(--ma));border-color:transparent;font-weight:700}
+.mchip.gpu{color:#3fb950;border-color:#3fb95066}.mchip.mixed{color:#d29922;border-color:#d2992266}.mchip.no{color:#ff5f6d;border-color:#ff5f6d66}
+@keyframes mpulse{50%{opacity:.45}}
+.mhar{display:flex;gap:8px;flex-wrap:wrap}
+.mhar div{border:1px solid #30363d;border-radius:8px;padding:7px 11px;background:#0d1117;font-size:.86em;color:#c9d1d9}
+.mhar div b{color:#e6edf3}.mhar .off{opacity:.5}
+.mrow{border:1px solid #30363d;border-radius:10px;padding:10px 12px;margin-bottom:8px;background:#0d1117;display:flex;gap:12px;align-items:center}
+.mrow[draggable=true]{cursor:grab}.mrow:hover{border-color:color-mix(in srgb,var(--ma) 50%,#30363d)}
+.mrow .mi{flex:1;min-width:0}.mrow .mi b{color:#e6edf3}.mrow .mp{color:#6e7681;font-size:.78em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mrow .ms{display:flex;gap:4px}
+.mrow .ms button{width:2.1em;font-weight:800}
+.mrow .ms button[data-s=low]{color:#3fb950}.mrow .ms button[data-s=medium]{color:#58d6ff}.mrow .ms button[data-s=high]{color:#a371f7}.mrow .ms button[data-s=ultra]{color:#ff5fa2}
+.mrow .ms button.in{background:currentColor}.mrow .ms button.in span{color:#0d1117}
+.mgb{font-variant-numeric:tabular-nums;color:#c9d1d9;font-weight:600;min-width:5em;text-align:right}
+.mdlbar{height:6px;border-radius:3px;background:#21262d;overflow:hidden;margin-top:6px}
+.mdlbar i{display:block;height:100%;background:linear-gradient(90deg,var(--ma),#a371f7);transition:width .6s}
+.mlib .mrow{flex-wrap:wrap;cursor:pointer}.mlib .mq{width:100%;display:none;margin-top:6px}.mlib .open .mq{display:block}
+.mq table{width:100%;border-collapse:collapse;font-size:.88em}.mq td{padding:4px 6px;border-top:1px solid #21262d}
+.mq tr.best td{background:color-mix(in srgb,var(--ma) 8%,transparent)}
+.mdl-empty{text-align:center;color:#8b949e;padding:2.5em 1em}
 .bar{height:5px;background:#21262d;border-radius:calc(3px*var(--rk,1));overflow:hidden;margin:.4em 0}
 .bar .fill{height:100%;background:linear-gradient(90deg,#58d6ff,#a371f7)}
 .none{color:#8b949e;text-align:center;padding:4em 2em}
@@ -1992,7 +2114,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 2.8">2.8</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 2.9">2.9</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2146,15 +2268,21 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=nb-seg id=nb-seg></div></div><button class=nb-hide onclick="NB.hide()">HIDE ▸</button></div>
 <div id=nb-done>LINK ESTABLISHED</div></div></div><div class=svcdown id=sd-ai><div><div class=sdi>🤖</div><b>The chat is not answering yet</b><p>The chat app you picked in the Harness tab (DeepSeek Harness or Open WebUI) is stopped or still starting. Right after switching, give it about 30 seconds; this page loads by itself as soon as it answers.</p><button onclick="tab('harness')">🛠 Harness tab</button> <button onclick="svcRetry('ai')">↻ Try again</button></div></div><iframe id=f-ai data-src="http://localhost:8080" allow="clipboard-read; clipboard-write; microphone; camera"></iframe></div>
 <div class=pane id=pane-models><div class=mdl-wrap>
-<div class=mdl-head><b>🧬 MODEL LIBRARY</b><span class=g id=mdl-sub>loading installed models…</span>
-<span style="margin-left:auto"></span>
-<input id=mdl-q placeholder="filter installed…" oninput=mdlRender() style="max-width:220px">
+<div class=mdl-head><b>🧬 MODELS</b><span class=g id=mdl-sub>looking…</span>
+<input id=mdl-q placeholder="filter installed…" oninput=mdlRender()>
+<div class=mdl-views><button id=mv-mine class=on onclick="mdlView('mine')">SLOTS &amp; INSTALLED</button><button id=mv-lib onclick="mdlView('lib')">📚 LIBRARY</button></div></div>
+<div class=mdl-scroll id=mdl-mine>
+<div class=mdl-h>BRAIN SLOTS</div><div class=mslots id=mslots></div>
+<div class=mdl-h>WHERE THE SLOTS SHOW UP</div><div class=mhar id=mhar></div>
+<div id=mdl-dlwrap style="display:none"><div class=mdl-h>DOWNLOADING</div><div id=mdl-dl></div></div>
+<div class=mdl-h>INSTALLED <span id=mdl-n></span></div><div id=mdl-inst></div>
 </div>
-<div class=mdl-empty id=mdl-empty style="display:none"><div class=sdi>🧬</div><b>No installed models</b><p>Nothing is installed in Ollama yet. Pull a model from the Downloads tab, or wait for it to finish downloading.</p></div>
-<div class=mdl-scroll id=mdl-scroll></div>
+<div class="mdl-scroll mlib" id=mdl-lib style="display:none">
+<div class=mdl-head style="margin:0 0 8px"><input id=ml-q placeholder="search Hugging Face (e.g. qwen, glm, unsloth coder)…" onkeydown="if(event.key==='Enter')libFind()"><button class=mbtn onclick=libFind()>Search</button><span class=g id=ml-sub></span></div>
+<div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">2.8</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">2.9</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2162,6 +2290,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=up-list class=g style="flex-basis:100%"></div></div><h2>MONOLITH's home. Everything offline, everything in ~/monolith.</h2>
 <div class=feat>
 <div><b>🤖 AI Chat</b><p>MONOLITH FAST and HIGH in Open WebUI 0.13.4, with brain boot, tools, live charts (Visualizations) and code that saves to Artifacts.</p></div>
+<div><b>🧬 Models</b><p>Four brain slots, LOW · MEDIUM · HIGH · ULTRA. Drag any installed model into one and every chat app (DSH, Open WebUI, the agent) gets it. Live downloads with resume, and a Hugging Face library that marks what fits your cards.</p></div>
 <div><b>📚 Library</b><p>Kiwix shelf of 51 books, 12 drag-and-drop collections (reference, repair, medical, survival, money, books, movies, cartoons, maps, audio, games, rescue).</p></div>
 <div><b>🧪 Artifacts</b><p>Code MONOLITH writes lands in ~/monolith/artifacts. Edit, run as you with live input, preview pages in a locked sandbox, every version kept.</p></div>
 <div><b>🎵 Music</b><p>MONOLITH Synth composes chill synth house live, forever, zero disk. Plus thousands of free songs, one station per genre, saved offline as you play. EQ + mini player on every tab.</p></div>
@@ -2278,22 +2407,65 @@ async function post(u,body){const r=await fetch(u,{method:'POST',headers:{'X-Mon
 async function resume(k){toast('⏳ '+k);toast(await post('/resume',{key:k}));go()}
 async function dismissE(src){toast(await post('/dismiss',{src:src}));go()}
 async function pull(){const m=document.getElementById('pm').value.trim();if(!m)return;toast(await post('/pull',{model:m}));go()}
-var MD_CACHE=[];
-async function loadModels(){try{const d=await fetch('/models').then(r=>r.json());MD_CACHE=d.models||[]}catch(e){MD_CACHE=[]}mdlRender()}
-function mdlPct(r){const total=r.total||0;if(!total)return{label:'no size',bar:false};const n=Math.min(100,Math.max(0,(r.done||0)/total*100));return{label:`${gb(r.done||0)} · ${n.toFixed(0)}% on the graphics card`,bar:true,n}}
-function mdlRow(m){const p=mdlPct(m.used||{});const fit=m.fit==='vram'||m.fit==='ram';
-return `<div class="mdl-row ${fit?'fit':''}">
-<div class=mdl-top><div>${esc(m.name)}${m.family?` <span class=mdl-family>${esc(m.family)}</span>`:''}${fit?` <span class="mdl-fit ok">✓ ${m.fit==='vram'?'fits the graphics card - fast':'runs on CPU + memory - slower'}</span>`:''}</div>
-<span class=g>${esc(m.quant||'')}</span></div>
-<div class=mdl-sub>${esc(m.params||'')}${m.size?` · ${gb(m.size)}`:''}</div>
-${p.bar?`<div class=bar><div class=fill style="width:${p.n}%"></div></div>`:''}
-<div class=g>${esc(p.label)}</div></div>`}
-function mdlRender(){const sc=document.getElementById('mdl-scroll');const el=document.getElementById('mdl-empty');
-const q=(document.getElementById('mdl-q').value||'').toLowerCase();
-sc.innerHTML=MD_CACHE.map(m=>mdlRow(m)).join('');
-let n=0;sc.querySelectorAll('.mdl-row').forEach(r=>{const f=(r.getAttribute('data-filter')||'').includes(q);r.classList.toggle('hidden',!f);n++});
-document.getElementById('mdl-sub').textContent=MD_CACHE.length?`${MD_CACHE.length} model${MD_CACHE.length>1?'s':''} installed`:'nothing installed in Ollama yet';
-el.style.display=MD_CACHE.length?'none':'block';sc.style.display=MD_CACHE.length?'block':'none'}
+var MD={d:null,t:null,view:'mine',open:{},files:{}};
+const MSL=['low','medium','high','ultra'],MBARS={low:1,medium:2,high:3,ultra:4};
+async function mpost(body){try{const r=await fetch('/models/act',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify(body)}).then(r=>r.json());if(r.msg)toast(r.msg);return r}catch(e){toast('⚠ '+e)}}
+function mdlView(v){MD.view=v;document.getElementById('mv-mine').classList.toggle('on',v==='mine');document.getElementById('mv-lib').classList.toggle('on',v==='lib');
+document.getElementById('mdl-mine').style.display=v==='mine'?'block':'none';document.getElementById('mdl-lib').style.display=v==='lib'?'block':'none';
+document.getElementById('mdl-q').style.display=v==='mine'?'':'none';if(v==='lib'&&!document.getElementById('ml-list').innerHTML)libFind()}
+async function loadModels(){clearTimeout(MD.t);try{MD.d=await fetch('/models/state').then(r=>r.json())}catch(e){}mdlRender();
+const busy=MD.d&&((MD.d.downloads||[]).some(j=>j.state==='downloading'||j.state==='queued')||(MD.d.slots||[]).some(s=>s.status==='loading'));
+if(document.getElementById('pane-models').classList.contains('act'))MD.t=setTimeout(loadModels,busy?2500:10000)}
+const mgb=g=>g>=100?g.toFixed(0)+' GB':g.toFixed(1)+' GB';
+const mfit={gpu:'⚡ all on GPU',mixed:'◐ GPU + RAM (slower)',no:'✕ too big here'};
+function mtitle(m){return (m.title&&m.title!==m.key?m.title+' ':'')+(m.quant||'')}
+function mdlRender(){const d=MD.d;if(!d)return;const hw=d.hw||{};
+document.getElementById('mdl-sub').textContent=`${(hw.gpus||[]).length} GPU · ${hw.vram_gb||0} GB VRAM · ${hw.ram_gb||0} GB RAM`+(d.router?' · slot mode':'');
+const byPath={};(d.installed||[]).forEach(m=>byPath[m.path]=m);
+const opts=(d.installed||[]).filter(m=>m.complete).map(m=>`<option value="${esc(m.path)}">${esc(mtitle(m))} · ${mgb(m.gb)}</option>`).join('');
+document.getElementById('mslots').innerHTML=(d.slots||[]).map(s=>{const m=byPath[s.path];
+const st=s.missing?'<span class="mchip bad">file missing</span>':s.failed?'<span class="mchip bad">failed to load</span>':s.status==='loaded'?'<span class="mchip loaded">● LOADED</span>':s.status==='loading'?'<span class="mchip loading">◌ LOADING</span>':s.path?'<span class=mchip>○ idle (loads when used)</span>':'';
+const bars=[1,2,3,4].map(i=>`<i class="${i<=MBARS[s.slot]?'on':''}" style="height:${4+i*3}px"></i>`).join('');
+return `<div class=mslot data-s=${s.slot} ondragover="event.preventDefault();this.classList.add('drop')" ondragleave="this.classList.remove('drop')" ondrop="mdrop(event,'${s.slot}')">
+<div class=tier><span class=bars>${bars}</span>${s.slot.toUpperCase()}${s.default?'<span class="mchip def" title="The default model name every app uses">DEFAULT</span>':''}</div>
+${s.path?`<div class=mname>${esc(m?mtitle(m):s.path.split('/').pop())}</div><div>${st}${m?`<span class="mchip ${m.fit}">${mfit[m.fit]}</span><span class=mchip>${mgb(m.gb)}</span>${m.vision?'<span class=mchip>👁 vision</span>':''}${m.mtp?'<span class=mchip>⚡ MTP</span>':''}`:''}</div>
+<div class=acts>${s.status==='loaded'?`<button class=mbtn onclick="mpost({act:'unload',slot:'${s.slot}'}).then(loadModels)">Unload</button>`:`<button class="mbtn go" onclick="mpost({act:'load',slot:'${s.slot}'}).then(loadModels)" ${d.router?'':'disabled title="Starts after the brain restarts in slot mode"'}>Load now</button>`}<button class=mbtn onclick="mset('${s.slot}','none')">Clear</button></div>`
+:`<div class=empty>Drag a model here<br>or pick one below</div><div class=acts><select onchange="if(this.value)mset('${s.slot}',this.value)"><option value="">choose…</option>${opts}</select></div>`}</div>`}).join('');
+const filled=(d.slots||[]).filter(s=>s.path),top=(d.slots||[]).find(s=>s.default),h=d.harness||{};
+document.getElementById('mhar').innerHTML=filled.length?
+`<div><b>DeepSeek Harness</b> · provider MONOLITH with ${filled.map(s=>s.slot.toUpperCase()).join(', ')}${h.dsh_installed?'':' <span class="mchip">not installed</span>'}${h.chat==='dsh'?' <span class="mchip loaded">chat app</span>':''}</div>
+<div><b>Open WebUI</b> · model list shows monolith-${filled.map(s=>s.slot).join(', monolith-')}${h.chat==='openwebui'?' <span class="mchip loaded">chat app</span>':''}</div>
+<div><b>Agent + night run</b> · <code>${esc(d.alias)}</code> → ${top?top.slot.toUpperCase():'-'}</div>
+<div><b>Any OpenAI app</b> · <code>http://127.0.0.1:18080/v1</code></div>`
+:`<div class=off>No slots set yet: the brain runs one model (<code>${esc(d.alias)}</code>) for every app. Put a model in a slot and DSH, Open WebUI and the agent all get the slots.</div>`;
+const dl=d.downloads||[];document.getElementById('mdl-dlwrap').style.display=dl.length?'block':'none';
+document.getElementById('mdl-dl').innerHTML=dl.map(j=>{const pct=j.total?Math.min(100,100*j.done/j.total):0;const eta=j.rate>0&&j.total?Math.round((j.total-j.done)/j.rate/60):null;
+return `<div class=mrow><div class=mi><b>${esc(j.repo)}</b> <span class=mchip>${esc(j.quant)}</span> <span class="mchip ${j.state==='done'?'loaded':j.state==='downloading'?'loading':j.state==='failed'?'bad':''}">${esc(j.state)}</span>
+<div class=mp>${j.total?`${gb(j.done)} of ${gb(j.total)} · ${pct.toFixed(1)}%`:gb(j.done)+' so far'}${j.rate>0&&j.state==='downloading'?` · ${(j.rate/1e6).toFixed(0)} MB/s`:''}${eta!==null&&j.state==='downloading'?` · about ${eta<60?eta+' min':(eta/60).toFixed(1)+' h'} left`:''}${j.external?' · started outside MONOLITH':''}${j.error?' · '+esc(j.error):''}</div>
+${j.total?`<div class=mdlbar><i style="width:${pct}%"></i></div>`:''}</div>
+${j.external?'':j.state==='downloading'||j.state==='queued'?`<button class=mbtn onclick="mpost({act:'cancel',id:'${esc(j.id)}'}).then(loadModels)">Pause</button>`:j.state!=='done'?`<button class="mbtn go" onclick="mpost({act:'resume',id:'${esc(j.id)}'}).then(loadModels)">Resume</button>`:''}</div>`}).join('');
+const q=(document.getElementById('mdl-q').value||'').toLowerCase();const inst=(d.installed||[]).filter(m=>!q||(m.title+' '+m.quant+' '+m.path).toLowerCase().includes(q));
+const inSlot={};(d.slots||[]).forEach(s=>{if(s.path)(inSlot[s.path]=inSlot[s.path]||[]).push(s.slot)});
+document.getElementById('mdl-n').textContent=`· ${(d.installed||[]).length} model${(d.installed||[]).length===1?'':'s'} · ${mgb((d.installed||[]).reduce((a,m)=>a+m.gb,0))}`;
+document.getElementById('mdl-inst').innerHTML=inst.length?inst.map(m=>`<div class=mrow draggable=${m.complete} ondragstart="event.dataTransfer.setData('text/plain',this.dataset.p)" data-p="${esc(m.path)}">
+<div class=mi><b>${esc(m.title||m.key)}</b> <span class=mchip>${esc(m.quant||'?')}</span>${m.size_label?`<span class=mchip>${esc(m.size_label)}</span>`:''}<span class="mchip ${m.fit}">${mfit[m.fit]}</span>${m.vision?'<span class=mchip>👁 vision</span>':''}${m.mtp?'<span class=mchip>⚡ MTP</span>':''}${m.ctx_max?`<span class=mchip>${Math.round(m.ctx_max/1024)}K max context</span>`:''}${m.complete?'':`<span class="mchip bad">${m.parts}/${m.parts_total} parts</span>`}
+<div class=mp title="${esc(m.path)}">${esc(m.folder)}</div></div><div class=mgb>${mgb(m.gb)}</div>
+<div class=ms title="Put in slot">${MSL.map(k=>`<button class="mbtn ${(inSlot[m.path]||[]).includes(k)?'in':''}" data-s=${k} ${m.complete?'':'disabled'} onclick="mset('${k}',this.closest('.mrow').dataset.p)"><span>${k[0].toUpperCase()}</span></button>`).join('')}</div></div>`).join('')
+:`<div class=mdl-empty>No models found in ${(d.roots||[]).map(esc).join(', ')||'~/models'}.<br>Open the 📚 LIBRARY to get one.</div>`}
+function mdrop(e,slot){e.preventDefault();e.currentTarget.classList.remove('drop');const p=e.dataTransfer.getData('text/plain');if(p)mset(slot,p)}
+async function mset(slot,path){toast('⏳ '+slot.toUpperCase()+(path==='none'?' cleared':' set')+', telling the brain…');await mpost({act:'assign',slot,path});loadModels()}
+async function libFind(){const q=document.getElementById('ml-q').value.trim();document.getElementById('ml-sub').textContent='searching…';
+let d;try{d=await fetch('/models/library?q='+encodeURIComponent(q)).then(r=>r.json())}catch(e){d={error:String(e)}}
+document.getElementById('ml-sub').textContent=d.error?d.error:`${(d.models||[]).length} GGUF repos, most downloaded first`;
+document.getElementById('ml-list').innerHTML=(d.models||[]).map(r=>`<div class=mrow data-r="${esc(r.repo)}" onclick="if(!event.target.closest('.mq'))libOpen(this)">
+<div class=mi><b>${esc(r.repo)}</b> ${(r.tags||[]).map(t=>`<span class=mchip>${esc(t)}</span>`).join('')}<div class=mp>⬇ ${Number(r.downloads||0).toLocaleString()} · ♥ ${r.likes||0} · updated ${esc(r.updated)}</div></div><div class=g>sizes ▾</div>
+<div class=mq></div></div>`).join('')}
+async function libOpen(el){const repo=el.dataset.r;el.classList.toggle('open');if(!el.classList.contains('open'))return;const box=el.querySelector('.mq');box.innerHTML='<div class=g>reading the repo…</div>';
+let d;try{d=await fetch('/models/files?repo='+encodeURIComponent(repo)).then(r=>r.json())}catch(e){d={error:String(e)}}
+if(d.error){box.innerHTML='<div class=g>'+esc(d.error)+'</div>';return}
+box.innerHTML=`<table>${(d.quants||[]).map(q=>`<tr class="${q.quant===d.best?'best':''}"><td><b>${esc(q.quant)}</b>${q.quant===d.best?' <span class="mchip loaded">best fit here</span>':''}</td><td class=mgb>${mgb(q.gb)}</td><td><span class="mchip ${q.fit}">${mfit[q.fit]}</span></td><td>${q.files>1?q.files+' parts':''}</td>
+<td style="text-align:right"><button class="mbtn go" ${q.fit==='no'?'disabled':''} onclick="mget('${esc(repo)}','${esc(q.quant)}',${q.gb})">⬇ Download</button></td></tr>`).join('')}</table>${(d.side||[]).some(s=>/mmproj/i.test(s.path))?'<div class=g style="margin-top:4px">👁 vision file comes with it</div>':''}`}
+async function mget(repo,quant,g){if(!confirm(`Download ${repo} ${quant} (${mgb(g)})? It resumes if stopped.`))return;const r=await mpost({act:'download',repo,quant});if(r&&r.ok)mdlView('mine');loadModels()}
 async function log(k){if(open_[k]){delete open_[k];go();return}const r=await fetch('/log?key='+encodeURIComponent(k)).then(r=>r.text());open_[k]=r||'(empty log)';go()}
 var GO_N=0,SVC={};
 function svcShow(s){for(const k of ['ai','lib']){const up=s[k]!==false,el=document.getElementById('sd-'+k),f=document.getElementById('f-'+k);if(el)el.classList.toggle('on',!up);
@@ -7104,8 +7276,16 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(neural_view(parse_qs(u.query).get("force", ["0"])[0] == "1"), default=str))
         if u.path == "/nerd":
             return self.send(json.dumps({**NERD, "gpu": GPU_NOW, "spawn": spawn_summary(), "now": time.time()}, default=str))
-        if u.path == "/models":
-            return self.send(json.dumps(models_view(), default=str))
+        if u.path == "/models/state":
+            return self.send(json.dumps(models_state(), default=str))
+        if u.path == "/models/library":
+            q = parse_qs(u.query).get("q", [""])[0][:80]
+            return self.send(json.dumps(models_query("library", *q.split())))
+        if u.path == "/models/files":
+            repo = parse_qs(u.query).get("repo", [""])[0]
+            if not REPO_RE.fullmatch(repo):
+                return self.send(json.dumps({"error": "not a Hugging Face repo name"}))
+            return self.send(json.dumps(models_query("files", repo)))
         if u.path == "/addons":
             return self.send(json.dumps(ADDONS, default=str))
         if u.path == "/needle/acts":
@@ -7189,6 +7369,8 @@ class H(BaseHTTPRequestHandler):
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
             return self.send(json.dumps({"msg": "Updating the harness… (about a minute)" if r.returncode == 0 else
                                          "an update is already running" if "already" in r.stderr else "could not start: " + r.stderr[-200:]}))
+        if u == "/models/act":
+            return self.send(json.dumps(models_act(body)))
         if u == "/harness/chat":
             return self.send(json.dumps(chat_switch(body)))
         if u == "/harness/ext":
@@ -9037,55 +9219,6 @@ def neural_view(force=False):
 
 def _parse_model_json(m):
     return {"models": [m]}
-
-
-def _parse_tags(body):
-    """Parse an Ollama /api/tags JSON body into a list of dict models."""
-    if not isinstance(body, dict):
-        return []
-    out = []
-    for m in body.get("models", []):
-        if not isinstance(m, dict):
-            continue
-        out.append(m)
-    return out
-
-
-def models_view():
-    """Installed Ollama models (cached 30 s). [] when Ollama is down."""
-    def f():
-        out = []
-        try:
-            tags = _ollama("/api/tags", timeout=3)
-        except Exception:
-            return out
-        MONO_RAM_GB = 61440      # 60 GB of system RAM MONOLITH has available to a model
-        MONO_GPU_GB = 6144       # 6 GB on the GPU
-        for m in tags.get("models", []):
-            name = m.get("name", "")
-            details = m.get("details", {})
-            fam = details.get("family", "")
-            quant = details.get("quantization_level", "")
-            try:
-                size = int(m.get("size", 0))
-            except (TypeError, ValueError):
-                size = 0
-            need = size * 1.15                      # the file plus working room
-            gpu_b = MONO_GPU_GB * 1024 * 1024       # MONO_*_GB hold megabytes
-            ram_b = MONO_RAM_GB * 1024 * 1024
-            on_gpu = min(need, gpu_b)
-            fit = ''
-            if need <= gpu_b:                       # all of it on the graphics card
-                fit = 'vram'
-            elif need <= gpu_b + ram_b:             # shared with system memory (slower)
-                fit = 'ram'
-            vram, ram = on_gpu / (1024 * 1024), max(0, need - on_gpu) / (1024 * 1024)
-            out.append({"name": name, "family": fam, "quant": quant, "size": size,
-                        "vram": int(vram), "ram": int(ram), "fit": fit,
-                        "used": {"done": int(size * on_gpu / need) if need else 0, "total": size}})
-        out.sort(key=lambda x: x["size"], reverse=True)
-        return {"models": out}
-    return cached("models_view", 30, f)
 
 
 # ---------------------------------------------------------------- spawn tracker (kernel process events)

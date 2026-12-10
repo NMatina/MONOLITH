@@ -75,7 +75,19 @@ Already have llama.cpp or a model? Put their paths in `~/.config/monolith/monoli
 
 ## Models
 
-The daytime model is set in `~/.config/monolith/monolith.env`. Extra models go in `~/.config/monolith/models/<name>.env`, one profile per model:
+The **Models** tab has four brain slots: **LOW, MEDIUM, HIGH, ULTRA**. Drag an installed model onto a slot. The strongest filled slot is the default (`qwen4`), which the agent and the night run use.
+
+With any slot filled, the brain runs llama.cpp's router mode: one server on port 18080 that loads each slot's model when it is asked for, and unloads the least used one when memory runs short. Every chat app sees the slots:
+
+| App | What it shows |
+|---|---|
+| DeepSeek Harness | provider **MONOLITH** with one model per slot |
+| Open WebUI, any OpenAI app | `monolith-low`, `monolith-medium`, `monolith-high`, `monolith-ultra` |
+| Agent, night run | `qwen4`, the strongest slot |
+
+The tab also lists every model on disk (`~/models`, `<drive>/monolith/models` on extra drives, and folders in `MONOLITH_MODELS_DIRS`), shows downloads with Pause and Resume, and has a **Library** that searches Hugging Face and marks which sizes fit your graphics cards. From a terminal: `monolith models`, `monolith-models assign ultra <file>`, `monolith-models download <repo> <size>`.
+
+With no slots filled, the brain runs one model from `~/.config/monolith/monolith.env`, and the old night profiles still work: extra models go in `~/.config/monolith/models/<name>.env`:
 
 ```sh
 MONOLITH_MODEL="$HOME/models/qwen3.8-flash-next/UD-Q3_K_XL"   # a .gguf file, or the folder it is in
@@ -130,7 +142,7 @@ Switch them in the **Harness** tab or with `monolith harness plugin <id> on|off`
 ## Known limits
 
 - The dashboard is one large file. Splitting it into modules is the next release.
-- Some dashboard features (the Models tab, voice setup) still expect Ollama from an earlier version; they are being moved to the brain.
+- Voice setup still expects Ollama from an earlier version; it is being moved to the brain.
 - The approval gate is a strong rule plus pattern checks, not a sandbox. The agent runs as you, with your permissions.
 
 ## Uninstall

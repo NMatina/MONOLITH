@@ -23,6 +23,19 @@ if [ -f "$DIR/active-profile" ]; then
     fi
 fi
 
+# Slots (LOW / MEDIUM / HIGH / ULTRA, set in the dashboard Models tab): one router serves them all,
+# loading each when it is asked for and unloading the least used when memory runs short.
+PRESET="$DIR/models.ini"
+if [ -f "$PRESET" ] && grep -q '^\[monolith-' "$PRESET" && [ "${MONOLITH_SLOTS:-on}" != off ]; then
+    echo "monolith-brain: slot mode ($PRESET)"
+    exec "$MONOLITH_ENGINE" \
+        --models-preset "$PRESET" \
+        --models-max "${MONOLITH_MODELS_MAX:-4}" \
+        --models-memory-margin "${MONOLITH_MODELS_MARGIN:-1024}" \
+        --host 127.0.0.1 \
+        --port "$MONOLITH_PORT"
+fi
+
 # A folder means "the model in this folder": use the first part of a split model, or the only .gguf
 if [ -d "$MONOLITH_MODEL" ]; then
     FIRST=$(find "$MONOLITH_MODEL" -maxdepth 1 -name '*-00001-of-*.gguf' | sort | head -1)

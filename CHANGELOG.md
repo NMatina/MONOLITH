@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1 (2026-12-10)
+
+- **Harness.** DeepSeek Harness (DSH) installs with MONOLITH and runs on the brain, as a service on `127.0.0.1:3080` with its own private Node.js.
+- **Harness tab.** Switch DSH and each of its 12 plugins on or off; all on by default. Also `monolith harness`.
+- **`./purge.sh`.** Removes every installed piece of the old Ornith setup and of MONOLITH (backed up first, data kept), for a clean reinstall.
+
 ## 2.0 (2026-12-09)
 
 First public release. Everything that used to be called Ornith is now MONOLITH.

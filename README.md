@@ -16,6 +16,7 @@ Nothing leaves the machine unless you ask it to: no cloud, no API bills, no acco
 | **Dashboard** | One page at `http://monolith`: AI chat first, then an offline library (Kiwix), music, artifacts, system stats, downloads, backups, logs, models. |
 | **Agent tools** | The chat can search the web, read pages, run terminal commands and work with your files. |
 | **Self-improvement** | At night, once the machine is idle, MONOLITH loads the most capable model you have, makes small changes to its own code, ships them, checks they work and rolls back if not. |
+| **Harness** | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), a coding agent with its own web UI, wired to the brain. 12 community plugins, all on by default, each switchable in the Harness tab. |
 | **Approval gate** | Anything that touches security (sudo, keys, passwords, SSH, firewall, open ports) or money (payments, purchases, wallets) waits for you to click Approve. |
 | **Voice** (optional) | "Hey MONOLITH": wake word, spoken commands and short spoken answers. |
 
@@ -29,9 +30,11 @@ Nothing leaves the machine unless you ask it to: no cloud, no API bills, no acco
                      self-improvement :8831 ── approvals ◄── you click Approve / Reject
                                   │
                            brain :18080  (llama-server, model from ~/.config/monolith)
+                                  │
+                           harness :3080 (DSH coding agent + plugins)
 ```
 
-Every service listens on `127.0.0.1` only. Other devices on your network can't reach any of it.
+Every service listens on `127.0.0.1` only, with one exception you control: the DSH-pocket plugin lets your phone reach DSH over your Wi-Fi, behind a PIN. Switch it off in the Harness tab if you don't want that. Its internet tunnel stays off unless you turn it on in DSH.
 
 ## Requirements
 
@@ -52,6 +55,7 @@ cd monolith
 The installer asks for your password once. It is safe to run again after an update. Then:
 
 - type `monolith` in a terminal, or open `monolith/` in your browser
+- open the coding harness: the **Harness** tab, or `monolith harness`
 - add the agent tools to Open WebUI: **Admin > Settings > Tools**, URL `http://127.0.0.1:8832`, key from `monolith agent-token`
 - to let it improve itself at night: **Settings > MONOLITH > Improve every night**
 
@@ -86,8 +90,17 @@ The difference is how the prompt is read: big batches go to the GPU even though 
 | `monolith status` | Shows every service and the loaded model |
 | `monolith restart` | Restarts the brain (after changing a model or setting) |
 | `monolith logs [part]` | Follows a log: brain, dashboard, selfdev, agent, files, doctor |
+| `monolith harness` | Opens DSH. Also `monolith harness list`, `on`, `off`, `plugin <id|all> on|off` |
 | `monolith agent-token` | Prints the key Open WebUI needs for the agent tools |
 | `monolith stop-improving` | Kill switch for self-improvement |
+
+## Harness plugins
+
+Installed and on by default, each pinned to an exact version that was read before it was added (`harness/plugins.json`):
+
+DSH-ops, Qwen local QoL (connects DSH to the brain), Auto-continue, DSH-pocket (phone), Planning with files, Free search, Rewind, Claude style, Better sidebar, Prompt rewriter, Skills manager, Archive manager.
+
+Switch them in the **Harness** tab or with `monolith harness plugin <id> on|off`. DSH restarts by itself. DSH's own telemetry is switched off. `./install.sh --no-harness` skips all of it.
 
 ## How self-improvement stays safe
 
@@ -110,6 +123,8 @@ The difference is how the prompt is read: big batches go to the GPU even though 
 ```
 
 Removes the services and `/opt/monolith`. Your data (`~/monolith`, models, music, books) stays.
+
+To wipe an install completely (including an old Ornith setup) and start clean: `./purge.sh`, then `./install.sh`.
 
 ## Credits
 

@@ -4,7 +4,7 @@ set -eu
 
 ROOT=$(dirname "$(dirname "$(readlink -f "$0")")")
 URL="http://monolith/"
-UNITS="monolith-brain monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor"
+UNITS="monolith-brain monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor monolith-harness"
 
 case "${1:-open}" in
     open)    xdg-open "$URL" >/dev/null 2>&1 & ;;
@@ -16,12 +16,27 @@ case "${1:-open}" in
     stop)    sudo systemctl stop monolith-brain ;;
     start)   sudo systemctl start monolith-brain ;;
     logs)    journalctl -u "monolith-${2:-brain}" -f ;;
+    harness)
+        H="$ROOT/harness/monolith-harness"
+        case "${2:-open}" in
+            open)  U=$("$H" url); case "$U" in http*) xdg-open "$U" >/dev/null 2>&1 & echo "Opening DSH" ;; *) echo "$U" ;; esac ;;
+            on|off) "$H" set harness "$2" >/dev/null && if [ "$2" = on ]; then sudo systemctl enable --now monolith-harness; else sudo systemctl disable --now monolith-harness; fi; echo "Harness $2" ;;
+            plugin) [ $# -ge 4 ] || { echo "usage: monolith harness plugin <id|all> on|off"; exit 1; }
+                    "$H" set "$3" "$4" >/dev/null && sudo systemctl restart monolith-harness && echo "$3 $4 (DSH restarting)" ;;
+            list)  "$H" state | python3 -c 'import json,sys
+s=json.load(sys.stdin)
+print("harness:", "on" if s["enabled"] else "off")
+[print("  [%s] %-9s %s" % ("x" if p["on"] else " ", p["id"], p["title"])) for p in s["plugins"]]' ;;
+            setup) "$H" setup && sudo systemctl restart monolith-harness ;;
+            *) echo "usage: monolith harness [open|on|off|list|plugin <id|all> on|off|setup]"; exit 1 ;;
+        esac ;;
     agent-token) python3 "$ROOT/agent/monolith-agent.py" token ;;
     stop-improving) touch "${MONO_DATA:-$HOME/monolith}/state/selfdev/STOP" && echo "Self-improvement stopped (delete that STOP file, or press Run now in the dashboard, to allow it again)." ;;
     version) cat "$ROOT/VERSION" ;;
     help|-h|--help)
-        echo "usage: monolith [open|status|restart|stop|start|logs [part]|agent-token|stop-improving|version]"
+        echo "usage: monolith [open|status|restart|stop|start|logs [part]|harness [...]|agent-token|stop-improving|version]"
         echo "  (no argument) opens $URL in your browser"
-        echo "  logs parts: brain, dashboard, selfdev, agent, files, doctor" ;;
+        echo "  logs parts: brain, dashboard, selfdev, agent, files, doctor, harness"
+        echo "  harness: open DSH; also  monolith harness list | on | off | plugin <id|all> on|off" ;;
     *) echo "monolith: unknown command '$1' (try: monolith help)" >&2; exit 1 ;;
 esac

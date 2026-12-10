@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 2.0 · 2026-12-09"
-RELEASE = "2.0"
+VERSION = "MONOLITH 2.1 · 2026-12-10"
+RELEASE = "2.1"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -25,6 +25,53 @@ def _read_conf(path="/etc/monolith/monolith.conf"):
 _read_conf()
 HOME = os.environ.get("MONO_HOME") or os.path.expanduser("~")
 USER = os.environ.get("MONO_USER") or os.path.basename(HOME)
+HARNESS = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "harness", "monolith-harness")
+
+
+def harness_call(*args):
+    """Run the harness manager as the MONOLITH user and return its JSON answer."""
+    cmd = [HARNESS, *args]
+    if os.geteuid() == 0:
+        cmd = ["runuser", "-u", USER, "--", *cmd]
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120,
+                       env={**os.environ, "HOME": HOME})
+    if r.returncode:
+        raise RuntimeError((r.stderr or r.stdout).strip()[-400:] or "monolith-harness failed")
+    return json.loads(r.stdout or "{}")
+
+
+def harness_state():
+    try:
+        st = harness_call("state")
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+        return {"installed": False, "enabled": False, "plugins": [], "service": "missing", "error": str(e), "dsh_version": "?"}
+    r = subprocess.run(["systemctl", "is-active", "monolith-harness"], stdout=subprocess.PIPE, text=True)
+    st["service"] = r.stdout.strip() or "unknown"
+    return st
+
+
+def harness_set(body):
+    ident, on = str(body.get("id", "")), bool(body.get("on"))
+    if not re.fullmatch(r"[a-z]{2,20}", ident):
+        return {"msg": "unknown switch"}
+    try:
+        harness_call("set", ident, "on" if on else "off")
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+        return {"msg": "could not change it: %s" % e}
+    if ident == "harness":
+        subprocess.run(["systemctl", "enable" if on else "disable", "--now", "--no-block", "monolith-harness"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        return {"msg": "Harness " + ("starting (about 30 seconds)" if on else "switched off")}
+    subprocess.run(["systemctl", "try-restart", "--no-block", "monolith-harness"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    return {"msg": ("switched on" if on else "switched off") + ". DSH is restarting (about 30 seconds)"}
+
+
+def harness_url():
+    try:
+        return open(os.path.join(DATA, "state", "harness", "url"), encoding="utf-8").read().strip()
+    except OSError:
+        return ""
 PORT = int(os.environ.get("MONO_PORT", "8820"))
 PORT_FILE = "/run/monolith-dashboard.port"
 DATA = os.environ.get("MONO_DATA", f"{HOME}/monolith")   # ONE home for everything MONOLITH owns
@@ -1481,13 +1528,14 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><button class=relb onclick="aboutOpen()" title="what's in MONOLITH 2.0">2.0</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><button class=relb onclick="aboutOpen()" title="what's in MONOLITH 2.1">2.1</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
 <span class=hoscope><span class=hophase id=hophase>OFFLINE</span><span class=hobar id=hobar aria-hidden=true><i id=holv></i><b id=hogt></b></span></span></button></span>
 <div class=tabs>
 <div class=tab data-t=ai onclick="tab('ai')">🤖 MONOLITH<a class=pop id=ai href="http://localhost:8080" target=_blank title="open in its own tab" onclick="event.stopPropagation()">↗</a></div>
+<div class=tab data-t=harness onclick="tab('harness')">🛠 Harness<a class=pop href="/harness/open" target=_blank title="open DSH in its own tab" onclick="event.stopPropagation()">↗</a></div>
 <div class=tab data-t=lib onclick="tab('lib')">📚 Library<a class=pop id=lib href="http://localhost:8890" target=_blank title="open in its own tab" onclick="event.stopPropagation()">↗</a></div>
 <div class=tab data-t=art onclick="tab('art')">🧪 Artifacts</div>
 <div class=tab data-t=music onclick="tab('music')">🎵 Music</div>
@@ -1568,6 +1616,12 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 <div class=sc style="display:flex;flex-direction:column"><h3 id=art-outh>▶ Output</h3><pre id=art-out>Press ▶ Run for programs (.py .sh .js …) — they run as you, not root, and stop after 2 minutes.
 HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock" style="display:none"></iframe>
 <div style="display:flex;gap:.4em;margin-top:.4em"><input id=art-in placeholder="type input for the running program — Enter sends" onkeydown="if(event.key==='Enter')artInput()"><button onclick="artInput()">send</button></div></div></div></div></div>
+<div class=pane id=pane-harness><div class=addwrap><div class=addhead><b>🛠 Harness</b><span class=g id=h-sub>loading…</span>
+<span style="margin-left:auto"></span><button onclick="hAll(true)">All on</button><button onclick="hAll(false)">All off</button>
+<label class=g><input type=checkbox id=h-on style="flex:none;width:auto" onchange="hSet('harness',this.checked)"> Harness on</label>
+<button onclick="window.open('/harness/open','_blank')">Open DSH ↗</button></div>
+<div class=g>DeepSeek Harness (DSH) running on your MONOLITH brain. Tick a plugin to switch it on or off. DSH restarts by itself, which takes about 30 seconds.</div>
+<div class=addlist id=h-list></div></div></div>
 <div class=pane id=pane-bk><div class=bkwrap>
 <div class=bkhead><b>💾 BACKUPS</b><span class=g id=bk-sub>reading Timeshift…</span>
 <input id=bk-comment placeholder="comment for a new snapshot (optional)" style="max-width:320px;margin-left:auto"><button class=go onclick="bkSnap()">📸 Snapshot now</button>
@@ -1611,7 +1665,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=mdl-scroll id=mdl-scroll></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">2.0</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">2.1</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div><h2>MONOLITH's home. Everything offline, everything in ~/monolith.</h2>
 <div class=feat>
 <div><b>🤖 AI Chat</b><p>MONOLITH FAST and HIGH in Open WebUI 0.13.4, with brain boot, tools, live charts (Visualizations) and code that saves to Artifacts.</p></div>
@@ -1662,6 +1716,14 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const jq=s=>esc(String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r?\n/g,'\\n'));
 const open_={};
 function toast(m){const e=document.getElementById('toast');e.textContent=m;e.style.display='block';setTimeout(()=>e.style.display='none',5000)}
+var HSTATE=null;
+async function hLoad(){const el=document.getElementById('h-list');try{const s=await fetch('/harness/state').then(r=>r.json());HSTATE=s;
+document.getElementById('h-on').checked=!!s.enabled;
+const on=s.plugins.filter(p=>p.on).length;document.getElementById('h-sub').textContent=!s.installed?'not installed yet: run ./install.sh':(!s.enabled?'switched off':(s.service==='active'?'running':'starting… ('+s.service+')')+' · '+on+' of '+s.plugins.length+' plugins on · DSH '+s.dsh_version);
+el.innerHTML=s.plugins.map(p=>`<label style="display:flex;gap:.8em;align-items:flex-start;padding:.7em .4em;border-bottom:1px solid #ffffff14;cursor:pointer"><input type=checkbox style="flex:none;width:auto;margin-top:.25em" ${p.on?'checked':''} onchange="hSet('${jq(p.id)}',this.checked)"><span><b>${esc(p.title)}</b>${p.installed?'':' <span class=bad>(not installed)</span>'}${p.model_route?' <span class=g>· required for the local model</span>':''}<br><span class=g>${esc(p.why)}</span></span></label>`).join('')}
+catch(e){el.textContent='could not read the harness state: '+e}}
+async function hSet(id,on){if(id==='qwen'&&!on&&!confirm('Without this plugin DSH has no local model. Switch it off anyway?')){hLoad();return}toast(await post('/harness/set',{id,on}));setTimeout(hLoad,1500)}
+async function hAll(on){toast(await post('/harness/set',{id:'all',on}));setTimeout(hLoad,1500)}
 async function post(u,body){const r=await fetch(u,{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify(body||{})});return (await r.json()).msg}
 async function resume(k){toast('⏳ '+k);toast(await post('/resume',{key:k}));go()}
 async function dismissE(src){toast(await post('/dismiss',{src:src}));go()}
@@ -1926,7 +1988,7 @@ function tab(t){if(t==='eng'){LIBSEC='eng';t='lib'}CUR=t;try{localStorage.setIte
 document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('act',x.dataset.t===t));
 document.querySelectorAll('.pane').forEach(x=>x.classList.toggle('act',x.id==='pane-'+t));
 const f=document.getElementById('f-'+t);if(f&&!f.src)f.src=f.dataset.src;if(t==='art')setTimeout(artLoad,0);if(t==='music')setTimeout(()=>{muLoadStations();muRenderEq();muUI()},0);
-if(t==='lib'){libSec(LIBSEC,true);libLoad()}if(t==='logs')loadLogs();if(t==='bk')bkLoad();if(t==='neural'&&window.NN){if(!NN.loaded)nnLoad(false);NN.redraw=true;setTimeout(()=>{NN.redraw=true;if(NN.fitted)nnFit()},60)}if(t==='sys')nerd();if(t==='add')loadAdd();if(t==='dl'&&DL)renderDL(DL);if(t==='models')loadModels();history.replaceState(null,'','#'+t)}
+if(t==='lib'){libSec(LIBSEC,true);libLoad()}if(t==='logs')loadLogs();if(t==='harness')hLoad();if(t==='bk')bkLoad();if(t==='neural'&&window.NN){if(!NN.loaded)nnLoad(false);NN.redraw=true;setTimeout(()=>{NN.redraw=true;if(NN.fitted)nnFit()},60)}if(t==='sys')nerd();if(t==='add')loadAdd();if(t==='dl'&&DL)renderDL(DL);if(t==='models')loadModels();history.replaceState(null,'','#'+t)}
 var LOGBUF=[],LOGPAGE=0,LOGMORE=false,LOGSIG='',LOGBUSY=false;
 async function loadLogs(){try{const all=document.getElementById('allold').checked;LOGS=await fetch('/logs'+(all?'?all=1':'')).then(r=>r.json());let g='',h='';
 for(const l of LOGS){if(l.group!==g){g=l.group;h+=`<div class=lgrp>${esc(g)}</div>`}
@@ -2019,7 +2081,7 @@ document.querySelectorAll('.spark').forEach(c=>{const it=its.find(i=>i.key===c.d
 document.querySelectorAll('.pmap').forEach(c=>{const it=its.find(i=>i.key===c.dataset.k);pmap(c,it&&it.map,c.dataset.c)});
 stacked(document.getElementById('c-total'),its,d.total_hist)}
 
-try{tab(['ai','lib','eng','art','music','neural','dash','sys','bk','dl','add','logs'].includes(T0)?T0:'ai');}catch(e){console.error(e)}
+try{tab(['ai','harness','lib','eng','art','music','neural','dash','sys','bk','dl','add','logs'].includes(T0)?T0:'ai');}catch(e){console.error(e)}
 
 var ADD=null,OPENSET={},ARM={};
 async function loadAdd(){try{ADD=await fetch('/addons').then(r=>r.json());renderAdd()}catch(e){}}
@@ -5153,7 +5215,7 @@ NEEDLE_MIN_CONF = float(os.environ.get("MONO_NEEDLE_CONF", "0.5"))       # minim
 NEEDLE = {"state": "off", "msg": "not started yet", "proc": None, "at": 0, "fails": 0, "next_try": 0, "load_s": None,
           "last": None}
 _NEEDLE_LOCK = threading.Lock()
-NEEDLE_TABS = {"ai": "AI Chat", "lib": "Library", "eng": "Library > Engines (gasoline and diesel reference)", "art": "Artifacts", "music": "Music", "neural": "Neural Net",
+NEEDLE_TABS = {"ai": "AI Chat", "harness": "Harness (DSH coding agent)", "lib": "Library", "eng": "Library > Engines (gasoline and diesel reference)", "art": "Artifacts", "music": "Music", "neural": "Neural Net",
                "dash": "Dashboard", "sys": "System", "bk": "Backups", "dl": "Downloads", "add": "Add-ons", "logs": "Logs"}
 NEEDLE_STATS = ["cpu", "ram", "gpu", "vram", "disk", "temperature", "uptime", "models"]
 NEEDLE_FLOOR = float(os.environ.get("MONO_NEEDLE_FLOOR", "0.35"))   # suggest an ambiguous guess in the typed box
@@ -6281,6 +6343,19 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/health":
             return self.send(json.dumps({"version": VERSION, "pid": os.getpid()}))
+        if u.path == "/harness/state":
+            return self.send(json.dumps(harness_state()))
+        if u.path == "/harness/open":
+            link = harness_url()
+            if not link.startswith("http://127.0.0.1:"):
+                return self.send("<p style='font:16px sans-serif'>DSH is not running yet. Give it a minute after a restart, "
+                                 "and check the Harness tab says running.</p>", "text/html; charset=utf-8")
+            self.send_response(302)
+            self.send_header("Location", link)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            return
         if u.path == "/api":
             return self.send(json.dumps(STATE, default=str))
         if u.path == "/logs":
@@ -6408,6 +6483,8 @@ class H(BaseHTTPRequestHandler):
                 raise ValueError("expected an object")
         except (ValueError, RecursionError, OSError):
             return self.send(json.dumps({"msg": "send a complete JSON object"}), code=400)
+        if u == "/harness/set":
+            return self.send(json.dumps(harness_set(body)))
         if u in ("/music/browser/claim", "/music/browser/poll", "/music/browser/ack", "/music/browser/leave"):
             return self.send(json.dumps(music_browser_request(u.rsplit("/", 1)[1], body)))
         if u == "/libsearch":

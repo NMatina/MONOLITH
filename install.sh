@@ -4,6 +4,7 @@
 #
 #   ./install.sh            install or update
 #   ./install.sh --voice    also set up the "Hey MONOLITH" voice assistant
+#   ./install.sh --no-harness   skip the DSH coding harness (Node.js and plugins)
 #
 # Upgrading from the old "Ornith" setup? This script notices it, backs everything up first,
 # then moves ~/ornith to ~/monolith and swaps the old services for the new ones.
@@ -17,7 +18,11 @@ DATA="$HOME/monolith"
 CFG_DIR="$HOME/.config/monolith"
 CONF=/etc/monolith/monolith.conf
 WANT_VOICE=0
-for a in "$@"; do [ "$a" = --voice ] && WANT_VOICE=1; done
+WANT_HARNESS=1
+for a in "$@"; do
+    [ "$a" = --voice ] && WANT_VOICE=1
+    [ "$a" = --no-harness ] && WANT_HARNESS=0
+done
 
 say()  { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 ok()   { printf '   ok  %s\n' "$1"; }
@@ -157,7 +162,7 @@ ok "model profiles: $(ls "$CFG_DIR/models" | tr '\n' ' ')"
 # ---------------------------------------------------------------- 3. code
 say "Installing the code into $PREFIX"
 sudo mkdir -p "$PREFIX"
-for d in bin dashboard selfdev agent tools voice; do
+for d in bin dashboard selfdev agent tools voice harness; do
     sudo rm -rf "${PREFIX:?}/$d.new"
     sudo cp -r "$ROOT/$d" "$PREFIX/$d.new"
     sudo find "$PREFIX/$d.new" -name __pycache__ -prune -exec rm -rf {} +
@@ -166,7 +171,7 @@ for d in bin dashboard selfdev agent tools voice; do
 done
 sudo cp "$ROOT/VERSION" "$PREFIX/VERSION"
 sudo chown -R root:root "$PREFIX"; sudo chmod -R go-w "$PREFIX"
-sudo chmod 755 "$PREFIX"/bin/* "$PREFIX"/tools/* "$PREFIX"/selfdev/*.py "$PREFIX"/agent/*.py "$PREFIX"/dashboard/*.py
+sudo chmod 755 "$PREFIX"/bin/* "$PREFIX"/tools/* "$PREFIX"/selfdev/*.py "$PREFIX"/agent/*.py "$PREFIX"/dashboard/*.py "$PREFIX"/harness/monolith-harness
 sudo install -o root -g root -m 755 "$ROOT/bin/monolith-deploy" /usr/local/sbin/monolith-deploy
 for t in downloads kiwix-get kiwix-progress kiwix-promote kiwix-resume kiwix-status monolith-backup-status; do
     sudo ln -sfn "$PREFIX/tools/$t" "/usr/local/bin/$t"
@@ -184,12 +189,53 @@ if [ ! -f /etc/monolith-files/agent.key ]; then
 fi
 sudo chown -R "root:$ME" /etc/monolith-files; sudo chmod 750 /etc/monolith-files; sudo chmod 640 /etc/monolith-files/agent.key
 
+# ---------------------------------------------------------------- 3b. harness (DSH)
+if [ "$WANT_HARNESS" = 1 ]; then
+    say "Harness: DeepSeek Harness with plugins"
+    NODE_V=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["node_version"])' "$ROOT/harness/plugins.json")
+    DSH_V=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["dsh_version"])' "$ROOT/harness/plugins.json")
+    PNPM_V=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["pnpm_version"])' "$ROOT/harness/plugins.json")
+    case "$(uname -m)" in x86_64) NARCH=x64 ;; aarch64|arm64) NARCH=arm64 ;; *) NARCH="" ;; esac
+    if [ -z "$NARCH" ]; then
+        warn "no Node.js build for $(uname -m), so the harness is skipped"
+    else
+        if [ "$(cat "$PREFIX/node/.monolith-node" 2>/dev/null)" != "$NODE_V" ]; then
+            T=$(mktemp -d)
+            F="node-v$NODE_V-linux-$NARCH.tar.xz"
+            if curl -fsSL -o "$T/$F" "https://nodejs.org/dist/v$NODE_V/$F" && curl -fsSL -o "$T/SHASUMS256.txt" "https://nodejs.org/dist/v$NODE_V/SHASUMS256.txt" \
+               && (cd "$T" && grep " $F\$" SHASUMS256.txt | sha256sum -c --status); then
+                sudo rm -rf "$PREFIX/node.new"; sudo mkdir -p "$PREFIX/node.new"
+                sudo tar -xJf "$T/$F" -C "$PREFIX/node.new" --strip-components=1
+                echo "$NODE_V" | sudo tee "$PREFIX/node.new/.monolith-node" >/dev/null
+                sudo rm -rf "$PREFIX/node"; sudo mv "$PREFIX/node.new" "$PREFIX/node"
+                ok "Node.js $NODE_V (private to MONOLITH, in $PREFIX/node)"
+            else
+                warn "could not download Node.js $NODE_V (checksum or network). The harness is skipped; run ./install.sh again later."
+            fi
+            rm -rf "$T"
+        fi
+        if [ -x "$PREFIX/node/bin/node" ]; then
+            if [ "$("$PREFIX/node/bin/dsh" --version 2>/dev/null)" != "$DSH_V" ] || [ "$("$PREFIX/node/bin/pnpm" -v 2>/dev/null)" != "$PNPM_V" ]; then
+                sudo env PATH="$PREFIX/node/bin:/usr/bin:/bin" NO_UPDATE_NOTIFIER=1 npm_config_fund=false npm_config_audit=false \
+                    "$PREFIX/node/bin/npm" install -g --prefix "$PREFIX/node" "@deepseek-ai/dsh@$DSH_V" "pnpm@$PNPM_V" >/dev/null \
+                    && ok "DSH $DSH_V and pnpm $PNPM_V" || warn "DSH did not install (see the error above)"
+            fi
+            sudo chown -R root:root "$PREFIX/node"; sudo chmod -R go-w "$PREFIX/node"
+            mkdir -p "$DATA/state/harness"
+            if [ -x "$PREFIX/node/bin/dsh" ]; then
+                "$PREFIX/harness/monolith-harness" setup && ok "harness plugins ready (switch them in the Harness tab)" \
+                    || warn "some harness plugins did not install: run  monolith harness setup  to retry"
+            fi
+        fi
+    fi
+fi
+
 # ---------------------------------------------------------------- 4. permissions
 say "Permissions"
 cat > /tmp/monolith.sudoers <<EOF
 # MONOLITH: $ME may run exactly these as root, without a password.
 # monolith-deploy is root-owned and health-checks + rolls back. The brain restart lets the night run swap models.
-$ME ALL=(root) NOPASSWD: /usr/local/sbin/monolith-deploy, /usr/bin/systemctl restart monolith-brain
+$ME ALL=(root) NOPASSWD: /usr/local/sbin/monolith-deploy, /usr/bin/systemctl restart monolith-brain, /usr/bin/systemctl restart monolith-harness
 EOF
 sudo visudo -cf /tmp/monolith.sudoers >/dev/null
 sudo install -o root -g root -m 440 /tmp/monolith.sudoers /etc/sudoers.d/monolith
@@ -223,6 +269,13 @@ sudo systemctl daemon-reload
 for u in monolith-brain monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor; do
     sudo systemctl enable "$u" >/dev/null 2>&1; sudo systemctl restart "$u" && ok "$u running" || warn "$u did not start: journalctl -u $u -n 30"
 done
+if [ -x "$PREFIX/node/bin/dsh" ] && [ "$(python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("enabled", True))
+except Exception: print(True)' "$DATA/state/harness/state.json")" = True ]; then
+    sudo systemctl enable monolith-harness >/dev/null 2>&1; sudo systemctl restart monolith-harness && ok "monolith-harness running (DSH)"
+else
+    sudo systemctl disable --now monolith-harness >/dev/null 2>&1 || true
+fi
 for t in monolith-selfdev-night.timer monolith-repos.timer; do
     sudo systemctl enable --now "$t" >/dev/null 2>&1 && ok "$t scheduled"
 done
@@ -261,12 +314,14 @@ chk() { curl -s -o /dev/null -m 5 -w '%{http_code}' "$2" | grep -qE '^(200|401|4
 chk "dashboard" http://127.0.0.1:8820/
 chk "self-improvement service" http://127.0.0.1:8831/health
 chk "agent tools" http://127.0.0.1:8832/health
+[ -x "$PREFIX/node/bin/dsh" ] && chk "harness (DSH, about 30 seconds to start)" http://127.0.0.1:3080/
 chk "brain (can take a minute or two to load the model)" http://127.0.0.1:18080/health
 
 say "Done: MONOLITH $VERSION"
 echo "Open it:          type  monolith  in a terminal, or go to  monolith/  in your browser"
 echo "Agent tools:      in Open WebUI, Admin > Settings > Tools: add http://127.0.0.1:8832 with the key from:  monolith agent-token"
 echo "Night improving:  Settings > MONOLITH > tick \"Improve every night\""
+echo "Coding harness:   the Harness tab at http://monolith (or: monolith harness)"
 if [ "$LEGACY" = 1 ]; then
     echo "Old setup saved:  $BK  (delete it once you're happy)"
     echo "Wake word:        retrain it for the new name:  python3 ~/monolith/apps/voice/hey-monolith.py --train-wake \"Hey Monolith\""

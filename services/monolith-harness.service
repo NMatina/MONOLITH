@@ -1,0 +1,14 @@
+[Unit]
+Description=MONOLITH harness: DeepSeek Harness web UI on the MONOLITH brain (127.0.0.1:3080)
+After=network-online.target monolith-brain.service
+
+[Service]
+User=@USER@
+Environment=HOME=@HOME@
+ExecStart=@PREFIX@/harness/monolith-harness run
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

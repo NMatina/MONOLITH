@@ -1,0 +1,243 @@
+#!/usr/bin/python3 -I
+"""MONOLITH Harness Manager: DeepSeek Harness (DSH) wired to the MONOLITH brain, with switchable plugins.
+
+Runs as the MONOLITH user. The dashboard's Harness tab and `monolith harness` both call it.
+
+  monolith-harness setup            install DSH plugins from the catalog, then apply
+  monolith-harness apply            write the plugin selection and brain address into the DSH profile
+  monolith-harness state            print the current state as JSON
+  monolith-harness set ID on|off    switch one plugin (ID "all" switches every plugin, "harness" the whole harness)
+  monolith-harness url              print the DSH web address with its sign-in token
+  monolith-harness run              start DSH web (the monolith-harness service runs this)
+"""
+import json, os, re, subprocess, sys, tempfile
+
+HOME = os.path.expanduser("~")
+CONF = "/etc/monolith/monolith.conf"
+PREFIX = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+CATALOG = os.path.join(PREFIX, "harness", "plugins.json")
+NODE_BIN = os.path.join(PREFIX, "node", "bin")
+DSH = os.path.join(NODE_BIN, "dsh")
+DSH_HOME = os.path.join(HOME, ".dsh")
+PROFILE = os.path.join(DSH_HOME, "profiles", "web")
+BASE_BUNDLES = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"]
+BEGIN, END = "# >>> MONOLITH managed (monolith-harness apply rewrites this block)", "# <<< MONOLITH managed"
+
+
+def read_env(path):
+    out = {}
+    try:
+        for line in open(path, encoding="utf-8"):
+            m = re.match(r'\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)=(.*)$', line)
+            if m:
+                out[m.group(1)] = m.group(2).strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+CFG = read_env(CONF)
+DATA = CFG.get("MONO_DATA") or os.path.join(HOME, "monolith")
+STATE_DIR = os.path.join(DATA, "state", "harness")
+STATE = os.path.join(STATE_DIR, "state.json")
+URL_FILE = os.path.join(STATE_DIR, "url")
+PORT = int(CFG.get("MONOLITH_HARNESS_PORT") or 3080)
+
+
+def catalog():
+    with open(CATALOG, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def write_atomic(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def load_state():
+    cat = catalog()
+    try:
+        st = json.load(open(STATE, encoding="utf-8"))
+    except (OSError, ValueError):
+        st = {}
+    st.setdefault("enabled", True)
+    plugins = st.setdefault("plugins", {})
+    for p in cat["plugins"]:
+        plugins.setdefault(p["id"], bool(p.get("default", True)))
+    return st, cat
+
+
+def save_state(st):
+    write_atomic(STATE, json.dumps(st, indent=2) + "\n")
+
+
+def brain():
+    env = read_env(os.path.join(HOME, ".config", "monolith", "monolith.env"))
+    url = (CFG.get("MONOLITH_BRAIN_URL") or "http://127.0.0.1:%s" % (env.get("MONOLITH_PORT") or "18080")).rstrip("/")
+    if not url.endswith("/v1"):
+        url += "/v1"
+    ctx = env.get("MONOLITH_CTX") or "16384"
+    return url, env.get("MONOLITH_ALIAS") or "qwen4", int(ctx) if ctx.isdigit() else 16384
+
+
+def dsh_env():
+    env = dict(os.environ)
+    env.update(HOME=HOME, DSH_HOME=DSH_HOME, DSH_TELEMETRY_DISABLED="1",
+               PATH=NODE_BIN + ":/usr/local/bin:/usr/bin:/bin", NO_UPDATE_NOTIFIER="1")
+    return env
+
+
+def profile_pkg():
+    try:
+        return json.load(open(os.path.join(PROFILE, "package.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def setup():
+    if not os.access(DSH, os.X_OK):
+        sys.exit("DSH is not installed in %s. Run ./install.sh from the MONOLITH folder." % NODE_BIN)
+    st, cat = load_state()
+    for p in cat["plugins"]:
+        pkg = profile_pkg() or {}
+        if p["package"] in pkg.get("dependencies", {}):
+            print("  ok   %s" % p["title"])
+            continue
+        print("  add  %s (%s)" % (p["title"], p["spec"]), flush=True)
+        r = subprocess.run([DSH, "plugin", "--profile", "web", "add", p["spec"]], env=dsh_env(), cwd=HOME,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900)
+        if r.returncode:
+            print("  !!   %s failed to install:\n%s" % (p["title"], r.stdout[-1500:]))
+    apply(st, cat)
+
+
+def apply(st=None, cat=None):
+    if st is None:
+        st, cat = load_state()
+    pkg = profile_pkg()
+    if pkg is None:
+        sys.exit("The DSH profile is missing. Run: monolith harness setup")
+    deps = pkg.get("dependencies", {})
+    ours = {p["package"]: p for p in cat["plugins"]}
+    prof = pkg.setdefault("dsh", {}).setdefault("profile", {})
+    bundles = [b for b in prof.get("bundles", list(BASE_BUNDLES)) if b not in ours]
+    for b in BASE_BUNDLES:
+        if b not in bundles:
+            bundles.insert(BASE_BUNDLES.index(b), b)
+    for p in cat["plugins"]:
+        if st["plugins"].get(p["id"]) and p["package"] in deps:
+            bundles.append(p["package"])
+    prof["bundles"] = bundles
+    write_atomic(os.path.join(PROFILE, "package.json"), json.dumps(pkg, indent=2) + "\n")
+
+    # The brain address goes in the profile patch. A row may only be named while its plugin is on.
+    url, alias, ctx = brain()
+    block = [BEGIN]
+    qwen_on = any(p.get("model_route") and p["package"] in bundles for p in cat["plugins"])
+    if qwen_on:
+        block += ["- id: qwen38", "  config:", "    dialect: llamacpp", "    baseURL: %s" % url,
+                  "    model: %s" % alias, "    displayName: MONOLITH %s" % alias, "    contextWindow: %d" % ctx,
+                  "- id: agent-default-model", "  config:", "    provider: qwen38", "    model: %s" % alias]
+    block.append(END)
+    path = os.path.join(PROFILE, "cordis.patch.yml")
+    try:
+        old = open(path, encoding="utf-8").read()
+    except OSError:
+        old = ""
+    old = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n?", "", old, flags=re.S)
+    old = "\n".join(l for l in old.splitlines() if l.strip() != "[]").rstrip()
+    text = (old + "\n" if old else "") + "\n".join(block) + "\n"
+    if not re.search(r"^\s*-", text, flags=re.M):
+        text += "[]\n"  # DSH needs a YAML list even when there is nothing in it
+    write_atomic(path, text)
+    return {"bundles": bundles, "model": qwen_on}
+
+
+def url():
+    try:
+        return open(URL_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        return ""
+
+
+def state():
+    st, cat = load_state()
+    pkg = profile_pkg() or {}
+    deps, sel = pkg.get("dependencies", {}), pkg.get("dsh", {}).get("profile", {}).get("bundles", [])
+    return {"enabled": st["enabled"], "installed": os.access(DSH, os.X_OK) and bool(pkg), "port": PORT,
+            "dsh_version": cat["dsh_version"], "has_url": bool(url()),
+            "plugins": [{"id": p["id"], "title": p["title"], "why": p["why"], "on": st["plugins"][p["id"]],
+                         "installed": p["package"] in deps, "running": p["package"] in sel,
+                         "model_route": bool(p.get("model_route"))} for p in cat["plugins"]]}
+
+
+def set_(ident, value):
+    on = {"on": True, "off": False, "1": True, "0": False, "true": True, "false": False}.get(value.lower())
+    if on is None:
+        sys.exit("say on or off")
+    st, cat = load_state()
+    if ident == "harness":
+        st["enabled"] = on
+    elif ident == "all":
+        for k in st["plugins"]:
+            st["plugins"][k] = on
+    elif ident in st["plugins"]:
+        st["plugins"][ident] = on
+    else:
+        sys.exit("unknown plugin %r. Known: %s" % (ident, ", ".join(st["plugins"])))
+    save_state(st)
+    if profile_pkg() is not None:
+        apply(st, cat)
+
+
+def run():
+    st, _ = load_state()
+    if not st["enabled"]:
+        print("The harness is switched off (dashboard Harness tab, or: monolith harness on)")
+        return 0
+    if profile_pkg() is None:
+        setup()
+    else:
+        apply()
+    os.makedirs(STATE_DIR, exist_ok=True)
+    try:
+        os.unlink(URL_FILE)
+    except OSError:
+        pass
+    p = subprocess.Popen([DSH, "web", "--no-open", "--host", "127.0.0.1", "--port", str(PORT),
+                          "--trusted-host", "monolith", "--trusted-host", "monolith:%d" % PORT],
+                         env=dsh_env(), cwd=HOME, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    for line in p.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        m = re.match(r"dsh web: (http\S+)", line.strip())
+        if m:
+            write_atomic(URL_FILE, m.group(1) + "\n", 0o600)
+    return p.wait()
+
+
+def main(a):
+    cmd = a[0] if a else "state"
+    if cmd == "setup":
+        setup()
+    elif cmd == "apply":
+        print(json.dumps(apply()))
+    elif cmd == "state":
+        print(json.dumps(state(), indent=2))
+    elif cmd == "set" and len(a) == 3:
+        set_(a[1], a[2])
+        print(json.dumps(state()))
+    elif cmd == "url":
+        print(url() or "DSH has not started yet (it takes about a minute after boot)")
+    elif cmd == "run":
+        sys.exit(run())
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

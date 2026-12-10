@@ -136,10 +136,12 @@ rename_bulk || true
 say "Settings"
 GH_LOGIN=""
 command -v gh >/dev/null && GH_LOGIN=$(gh api user -q .login 2>/dev/null || true)
+# the repo this copy was cloned from (owner/name), the natural home for self-improvement
+SRC_REPO=$(git -C "$ROOT" remote get-url origin 2>/dev/null | sed -nE 's#.*github\.com[:/]([^/]+/[^/.]+)(\.git)?$#\1#p')
 if [ ! -f "$CONF" ]; then
     sudo mkdir -p /etc/monolith
     sed -e "s#^MONO_USER=.*#MONO_USER=$ME#" -e "s#^MONO_HOME=.*#MONO_HOME=$HOME#" -e "s#^MONO_DATA=.*#MONO_DATA=$DATA#" \
-        -e "s#^MONOLITH_GH_REPO=.*#MONOLITH_GH_REPO=${MONOLITH_GH_REPO:-${GH_LOGIN:-you}/monolith}#" \
+        -e "s#^MONOLITH_GH_REPO=.*#MONOLITH_GH_REPO=${MONOLITH_GH_REPO:-${SRC_REPO:-${GH_LOGIN:-you}/monolith}}#" \
         -e "s#^MONOLITH_GIT_EMAIL=.*#MONOLITH_GIT_EMAIL=${GH_LOGIN:-monolith}@users.noreply.github.com#" \
         "$ROOT/config/monolith.conf.example" | sudo tee "$CONF" >/dev/null
     OWNER_NAME=$(getent passwd "$ME" | cut -d: -f5 | cut -d, -f1 | awk '{print $1}')
@@ -216,9 +218,13 @@ if [ "$WANT_HARNESS" = 1 ]; then
             rm -rf "$T"
         fi
         if [ -x "$PREFIX/node/bin/node" ]; then
-            if [ "$("$PREFIX/node/bin/dsh" --version 2>/dev/null)" != "$DSH_V" ] || [ "$("$PREFIX/node/bin/pnpm" -v 2>/dev/null)" != "$PNPM_V" ]; then
+            # DSH's terminal and process helpers need their install steps (newer npm skips them unless allowed)
+            DSH_SCRIPTS="@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs"
+            if [ "$(cat "$PREFIX/node/.monolith-dsh" 2>/dev/null)" != "$DSH_V $PNPM_V built" ]; then
                 sudo env PATH="$PREFIX/node/bin:/usr/bin:/bin" NO_UPDATE_NOTIFIER=1 npm_config_fund=false npm_config_audit=false \
-                    "$PREFIX/node/bin/npm" install -g --prefix "$PREFIX/node" "@deepseek-ai/dsh@$DSH_V" "pnpm@$PNPM_V" >/dev/null \
+                    npm_config_update_notifier=false "$PREFIX/node/bin/npm" install -g --prefix "$PREFIX/node" --loglevel=error \
+                    --allow-scripts="$DSH_SCRIPTS" "@deepseek-ai/dsh@$DSH_V" "pnpm@$PNPM_V" >/dev/null \
+                    && echo "$DSH_V $PNPM_V built" | sudo tee "$PREFIX/node/.monolith-dsh" >/dev/null \
                     && ok "DSH $DSH_V and pnpm $PNPM_V" || warn "DSH did not install (see the error above)"
             fi
             sudo chown -R root:root "$PREFIX/node"; sudo chmod -R go-w "$PREFIX/node"

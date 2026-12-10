@@ -1,0 +1,10 @@
+[Unit]
+Description=Update MONOLITH every night, after the self-improvement window
+
+[Timer]
+OnCalendar=*-*-* @UPDATE_AT@:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

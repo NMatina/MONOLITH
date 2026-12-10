@@ -1,0 +1,9 @@
+[Unit]
+Description=MONOLITH nightly update (only when "Update every night" is on)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/monolith-update night
+TimeoutStartSec=3600

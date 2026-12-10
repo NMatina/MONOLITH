@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3 (2026-12-10)
+
+- **Updates.** Click the version badge: Check for updates, see what's new, Update now. **Update every night** (on by default, 06:47, after the self-improvement window). Every update is health-checked and rolls back by itself if the dashboard doesn't come up. The badge glows green when an update is waiting.
+- **Floating music player.** Bottom-right by default, drag it anywhere by the grip on its left, it lifts while dragging and settles with a bounce where you drop it. The spot is remembered (double-click the grip to send it back to the corner).
+- **DSH chats work with Qwen4.** Qwen4 only knows the thinking levels off, low, high and xhigh; MONOLITH now defaults DSH to high and translates "medium".
+
 ## 2.2 (2026-12-10)
 
 - **Extension store** in the Harness tab: every public DSH plugin directory merged (about 17,000 plugins), searchable, with categories, stars, screenshots from each README, and one-click **Add extension** / **Remove**.

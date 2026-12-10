@@ -1,0 +1,174 @@
+#!/bin/bash
+# monolith-update: keep MONOLITH up to date from its GitHub repo, safely.
+# Installed root-owned in /usr/local/sbin. The dashboard and the nightly timer call it.
+#
+#   monolith-update check    look for a newer version (prints JSON, changes nothing)
+#   monolith-update apply    update now: pull, put the new code live, health-check, roll back if it breaks
+#   monolith-update night    what the timer runs: apply, only if "update every night" is on
+#
+# It updates the code in /opt/monolith, the services and the harness plugins. Things only the full
+# installer does (first setup, new system packages) are flagged: the dashboard then says to run ./install.sh.
+set -u
+# shellcheck source=/dev/null
+. "${MONOLITH_CONF:-/etc/monolith/monolith.conf}" || { echo '{"error":"/etc/monolith/monolith.conf is missing (run install.sh)"}'; exit 3; }
+[ "$(id -u)" -eq 0 ] || { echo '{"error":"run as root"}'; exit 3; }
+PREFIX="${MONOLITH_PREFIX:-/opt/monolith}"
+SRC="${MONOLITH_SRC:-}"
+STATE_DIR="$MONO_DATA/state"
+STATUS="$STATE_DIR/update.json"
+SETTINGS="$STATE_DIR/update-settings.json"
+LOG="$MONO_DATA/logs/update.log"
+BRANCH="${MONOLITH_UPDATE_BRANCH:-main}"
+mkdir -p "$STATE_DIR" "$MONO_DATA/logs"
+chown "$MONO_USER" "$MONO_DATA/logs" 2>/dev/null || true
+
+G() { runuser -u "$MONO_USER" -- env HOME="$MONO_HOME" GIT_TERMINAL_PROMPT=0 git -C "$SRC" "$@"; }
+log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+NOEXTRA='{}'
+status() {  # status <state> <message> [extra json fields]
+    python3 -I - "$STATUS" "$1" "$2" "${3:-$NOEXTRA}" <<'PY'
+import json, sys, time
+path, state, msg, extra = sys.argv[1:5]
+try:
+    old = json.load(open(path))
+except Exception:
+    old = {}
+old.update(json.loads(extra))
+old.update(state=state, message=msg, at=time.time())
+json.dump(old, open(path + ".tmp", "w"), indent=1)
+import os; os.replace(path + ".tmp", path)
+PY
+}
+fail() { log "FAILED: $1"; status error "$1"; echo "{\"error\":$(printf '%s' "$1" | python3 -I -c 'import json,sys;print(json.dumps(sys.stdin.read()))')}"; exit 1; }
+
+[ -n "$SRC" ] && [ -d "$SRC/.git" ] || fail "MONOLITH does not know where its source folder is. Run ./install.sh once from it."
+
+check() {
+    G fetch -q origin "$BRANCH" 2>>"$LOG" || fail "could not reach GitHub to check for updates"
+    CUR=$(G rev-parse HEAD); NEW=$(G rev-parse "origin/$BRANCH")
+    BEHIND=$(G rev-list --count "HEAD..origin/$BRANCH")
+    LIVE_VER=$(cat "$PREFIX/VERSION" 2>/dev/null || echo "?")
+    NEW_VER=$(G show "origin/$BRANCH:VERSION" 2>/dev/null | tr -d '[:space:]')
+    COMMITS=$(G log --format='%h%x09%ad%x09%s' --date=short "HEAD..origin/$BRANCH" | head -40 | python3 -I -c '
+import json, sys
+print(json.dumps([dict(zip(("id", "date", "title"), l.rstrip("\n").split("\t", 2))) for l in sys.stdin if l.strip()]))')
+    NEEDS=$(G diff --name-only "HEAD..origin/$BRANCH" -- install.sh config/ caddy/ | head -1)
+    EXTRA=$(python3 -I -c 'import json,sys; print(json.dumps({"current": sys.argv[1][:7], "latest": sys.argv[2][:7], "behind": int(sys.argv[3]),
+        "live_version": sys.argv[4], "new_version": sys.argv[5], "commits": json.loads(sys.argv[6]), "needs_install": bool(sys.argv[7]),
+        "checked": __import__("time").time()}))' "$CUR" "$NEW" "$BEHIND" "$LIVE_VER" "$NEW_VER" "$COMMITS" "$NEEDS")
+    if [ "$BEHIND" -gt 0 ]; then status available "MONOLITH $NEW_VER is ready ($BEHIND change$([ "$BEHIND" = 1 ] || echo s))" "$EXTRA"
+    else status current "MONOLITH is up to date ($LIVE_VER)" "$EXTRA"; fi
+}
+
+health() {
+    for _ in $(seq 1 30); do
+        sleep 2
+        P=$(cat /run/monolith-dashboard.port 2>/dev/null || echo 8820)
+        systemctl is-active -q monolith-dashboard && curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$P/health" | grep -q 200 && return 0
+    done
+    return 1
+}
+
+# copy the code from the source folder into /opt/monolith and restart what changed
+deploy() {
+    local me_home="$MONO_HOME" d f
+    for d in bin dashboard selfdev agent tools voice harness; do
+        [ -d "$SRC/$d" ] || continue
+        rm -rf "${PREFIX:?}/$d.new"; cp -r "$SRC/$d" "$PREFIX/$d.new"
+        find "$PREFIX/$d.new" -name __pycache__ -prune -exec rm -rf {} +
+        if [ "$d" = dashboard ] && [ -d "$PREFIX/dashboard/backups" ]; then mv "$PREFIX/dashboard/backups" "$PREFIX/$d.new/backups"; fi
+        rm -rf "${PREFIX:?}/$d.old"; [ -d "$PREFIX/$d" ] && mv "$PREFIX/$d" "$PREFIX/$d.old"; mv "$PREFIX/$d.new" "$PREFIX/$d"
+    done
+    cp -p "$PREFIX/VERSION" "$PREFIX/VERSION.old" 2>/dev/null || true
+    cp "$SRC/VERSION" "$PREFIX/VERSION"
+    chown -R root:root "$PREFIX/bin" "$PREFIX/dashboard" "$PREFIX/selfdev" "$PREFIX/agent" "$PREFIX/tools" "$PREFIX/voice" "$PREFIX/harness" "$PREFIX/VERSION"
+    chmod -R go-w "$PREFIX/bin" "$PREFIX/dashboard" "$PREFIX/selfdev" "$PREFIX/agent" "$PREFIX/tools" "$PREFIX/voice" "$PREFIX/harness"
+    chmod 755 "$PREFIX"/bin/* "$PREFIX"/tools/* "$PREFIX"/selfdev/*.py "$PREFIX"/agent/*.py "$PREFIX"/dashboard/*.py "$PREFIX"/harness/monolith-harness
+    install -o root -g root -m 755 "$SRC/bin/monolith-deploy" /usr/local/sbin/monolith-deploy
+    [ -f "$SRC/bin/monolith-update" ] && install -o root -g root -m 755 "$SRC/bin/monolith-update" /usr/local/sbin/monolith-update.new && mv /usr/local/sbin/monolith-update.new /usr/local/sbin/monolith-update
+    # services: same templating as install.sh
+    for f in "$SRC"/services/*.service "$SRC"/services/*.timer; do
+        sed -e "s#@USER@#$MONO_USER#g" -e "s#@HOME@#$me_home#g" -e "s#@PREFIX@#$PREFIX#g" -e "s#@DATA@#$MONO_DATA#g" \
+            -e "s#@NIGHT_START@#${MONOLITH_NIGHT_START:-02:37}#g" -e "s#@UPDATE_AT@#${MONOLITH_UPDATE_AT:-06:47}#g" "$f" \
+            > "/etc/systemd/system/$(basename "$f")"
+    done
+    systemctl daemon-reload
+    systemctl enable monolith-update.timer >/dev/null 2>&1; systemctl start monolith-update.timer 2>/dev/null
+    # the self-improvement copy follows main too (the dashboard's bottom menu is served from it)
+    local REPO="$MONO_DATA/repo"
+    if [ -d "$REPO/.git" ]; then
+        R() { runuser -u "$MONO_USER" -- env HOME="$me_home" GIT_TERMINAL_PROMPT=0 git -C "$REPO" "$@"; }
+        if [ "$(R rev-parse --abbrev-ref HEAD 2>/dev/null)" = main ] && [ -z "$(R status --porcelain --untracked-files=no)" ]; then
+            R pull -q --ff-only >>"$LOG" 2>&1 || log "self-improvement copy could not fast-forward (left as is)"
+        fi
+    fi
+    # harness: new DSH or plugin pins
+    if [ -x "$PREFIX/node/bin/npm" ]; then
+        local DSH_V PNPM_V
+        DSH_V=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["dsh_version"])' "$PREFIX/harness/plugins.json")
+        PNPM_V=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["pnpm_version"])' "$PREFIX/harness/plugins.json")
+        if [ "$(cat "$PREFIX/node/.monolith-dsh" 2>/dev/null)" != "$DSH_V $PNPM_V built" ]; then
+            env PATH="$PREFIX/node/bin:/usr/bin:/bin" NO_UPDATE_NOTIFIER=1 npm_config_fund=false npm_config_audit=false \
+                "$PREFIX/node/bin/npm" install -g --prefix "$PREFIX/node" --loglevel=error \
+                --allow-scripts="@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs" \
+                "@deepseek-ai/dsh@$DSH_V" "pnpm@$PNPM_V" >>"$LOG" 2>&1 && echo "$DSH_V $PNPM_V built" > "$PREFIX/node/.monolith-dsh"
+        fi
+        runuser -u "$MONO_USER" -- env HOME="$me_home" "$PREFIX/harness/monolith-harness" setup >>"$LOG" 2>&1 || true
+    fi
+    # restart everything that runs, except the brain (it only restarts when its own launcher changed)
+    for u in monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor monolith-harness; do
+        systemctl is-enabled -q "$u" 2>/dev/null && systemctl restart "$u"
+    done
+    if ! cmp -s "$PREFIX/bin/monolith-brain" "$PREFIX/bin.old/monolith-brain" 2>/dev/null; then systemctl restart monolith-brain; fi
+}
+
+rollback() {
+    local d
+    for d in bin dashboard selfdev agent tools voice harness; do
+        [ -d "$PREFIX/$d.old" ] || continue
+        rm -rf "${PREFIX:?}/$d"; mv "$PREFIX/$d.old" "$PREFIX/$d"
+    done
+    [ -f "$PREFIX/VERSION.old" ] && mv "$PREFIX/VERSION.old" "$PREFIX/VERSION"
+    for u in monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor monolith-harness; do
+        systemctl is-enabled -q "$u" 2>/dev/null && systemctl restart "$u"
+    done
+}
+
+apply() {
+    check >/dev/null
+    BEHIND=$(G rev-list --count "HEAD..origin/$BRANCH")
+    if [ "$BEHIND" = 0 ] && cmp -s "$SRC/VERSION" "$PREFIX/VERSION" && [ "${FORCE:-0}" != 1 ]; then
+        status current "MONOLITH is up to date ($(cat "$PREFIX/VERSION"))"; echo '{"ok":true,"updated":false}'; return 0
+    fi
+    [ -z "$(G status --porcelain --untracked-files=no)" ] || fail "your copy in $SRC has local edits, so it was not updated (commit or undo them first)"
+    OLD=$(G rev-parse HEAD)
+    status updating "Updating MONOLITH…"
+    log "updating from $(G log --oneline -1)"
+    G merge -q --ff-only "origin/$BRANCH" >>"$LOG" 2>&1 || fail "could not fast-forward $SRC to the new version"
+    NEEDS=$(G diff --name-only "$OLD..HEAD" -- install.sh config/ caddy/ | head -1)
+    deploy
+    if health; then
+        rm -rf "$PREFIX"/*.old "$PREFIX/VERSION.old"
+        log "updated to $(G log --oneline -1)"
+        status current "Updated to MONOLITH $(cat "$PREFIX/VERSION")$([ -n "$NEEDS" ] && echo ". Run ./install.sh once to finish (installer settings changed)")" \
+            "{\"needs_install\": $([ -n "$NEEDS" ] && echo true || echo false), \"updated_at\": $(date +%s), \"behind\": 0, \"commits\": []}"
+        echo '{"ok":true,"updated":true}'
+    else
+        log "health check failed, rolling back to $OLD"
+        rollback
+        G reset -q --hard "$OLD"
+        status error "The update broke the dashboard, so MONOLITH rolled back to the version you had. Nothing is lost."
+        echo '{"ok":false,"rolled_back":true}'
+        return 1
+    fi
+}
+
+case "${1:-check}" in
+    check) check; cat "$STATUS" ;;
+    apply) apply ;;
+    night)
+        python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("nightly", True) else 1)' "$SETTINGS" 2>/dev/null \
+            || [ ! -f "$SETTINGS" ] || { log "nightly update is switched off"; exit 0; }
+        apply ;;
+    *) echo "usage: monolith-update [check|apply|night]"; exit 2 ;;
+esac

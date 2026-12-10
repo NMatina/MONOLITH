@@ -21,7 +21,7 @@ SYS_UNITS=$( { ls /etc/systemd/system 2>/dev/null; timeout 20 systemctl list-uni
              | grep -E '^(ornith|monolith)[-.@a-zA-Z0-9_]*\.(service|timer)$' | sort -u)
 USER_UNITS=$( { ls "$HOME/.config/systemd/user" 2>/dev/null; timeout 20 systemctl --user list-unit-files --no-legend --plain 2>/dev/null | awk '{print $1}'; } \
              | grep -E '^(hey-ornith|hey-monolith|ornith|monolith)[-.@a-zA-Z0-9_]*\.(service|timer)$' | sort -u)
-FILES=(/opt/monolith /opt/monolith-dashboard /etc/ornith-files /usr/local/sbin/ornith-deploy /usr/local/sbin/monolith-deploy
+FILES=(/opt/monolith /opt/monolith-dashboard /etc/ornith-files /usr/local/sbin/ornith-deploy /usr/local/sbin/monolith-deploy /usr/local/sbin/monolith-update
        /usr/local/bin/ornith-files-agent /etc/sudoers.d/ornith-deploy /etc/sudoers.d/monolith)
 for f in /etc/systemd/system/ornith-* /etc/systemd/system/monolith-*; do [ -e "$f" ] && FILES+=("$f"); done
 UFILES=()

@@ -91,6 +91,7 @@ The difference is how the prompt is read: big batches go to the GPU even though 
 | `monolith restart` | Restarts the brain (after changing a model or setting) |
 | `monolith logs [part]` | Follows a log: brain, dashboard, selfdev, agent, files, doctor |
 | `monolith harness` | Opens DSH. Also `monolith harness list`, `on`, `off`, `plugin <id|all> on|off` |
+| `sudo monolith-update check` / `apply` | Check for a new version / update now (also in the dashboard: click the version badge) |
 | `monolith agent-token` | Prints the key Open WebUI needs for the agent tools |
 | `monolith stop-improving` | Kill switch for self-improvement |
 

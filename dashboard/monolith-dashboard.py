@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 2.2 · 2026-12-10"
-RELEASE = "2.2"
+VERSION = "MONOLITH 2.3 · 2026-12-10"
+RELEASE = "2.3"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -72,6 +72,54 @@ def harness_url():
         return open(os.path.join(DATA, "state", "harness", "url"), encoding="utf-8").read().strip()
     except OSError:
         return ""
+
+
+UPDATER = "/usr/local/sbin/monolith-update"
+
+
+def update_status():
+    st_dir = os.path.join(DATA, "state")
+    try:
+        with open(os.path.join(st_dir, "update.json"), encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {"state": "unknown", "message": "not checked yet"}
+    try:
+        with open(os.path.join(st_dir, "update-settings.json"), encoding="utf-8") as f:
+            st["nightly"] = bool(json.load(f).get("nightly", True))
+    except (OSError, ValueError):
+        st["nightly"] = True
+    st["at_time"] = os.environ.get("MONOLITH_UPDATE_AT", "06:47")
+    # look again every 6 hours on its own (a quick git fetch)
+    if st.get("state") != "updating" and time.time() - st.get("checked", 0) > 6 * 3600 and os.path.exists(UPDATER) \
+            and time.time() - UPDATE_KICK["at"] > 600:
+        UPDATE_KICK["at"] = time.time()
+        subprocess.Popen([UPDATER, "check"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return st
+
+
+UPDATE_KICK = {"at": 0}
+
+
+def update_action(u, body):
+    if not os.path.exists(UPDATER):
+        return {"msg": "the updater is not installed yet: run ./install.sh once"}
+    if u == "/update/check":
+        r = subprocess.run([UPDATER, "check"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120)
+        st = update_status()
+        return {"msg": st.get("message", r.stderr[-200:])}
+    if u == "/update/apply":
+        r = subprocess.run(["systemd-run", "--unit=monolith-update-now", "--collect", "--quiet", UPDATER, "apply"],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
+        return {"msg": "Updating MONOLITH… the page reloads by itself when it's done" if r.returncode == 0 else
+                "an update is already running" if "already" in r.stderr else "could not start: " + r.stderr[-200:]}
+    if u == "/update/settings":
+        path = os.path.join(DATA, "state", "update-settings.json")
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"nightly": bool(body.get("nightly"))}, f)
+        os.replace(path + ".tmp", path)
+        return {"msg": "saved"}
+    return {"msg": "unknown"}
 
 
 def chat_mode():
@@ -1482,8 +1530,21 @@ border:var(--bw,1px) solid rgba(120,200,255,.35);border-radius:calc(16px*var(--r
 .mini canvas{width:62px;height:22px;flex:none;background:transparent;box-shadow:none}
 .mini .mt{min-width:0;flex:1;overflow:hidden;cursor:pointer;display:flex;flex-direction:column;line-height:1.15}.mini .mt b{font-size:.76em;color:#e6edf3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.mini .mt span{font-size:.66em;color:#8b949e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tabs{min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}
-/* music player lives in the bottom-right corner, out of the way */
-.mini{position:fixed;right:12px;bottom:10px;z-index:8999;margin:0;width:300px;transform:scale(.75);transform-origin:100% 100%;max-width:calc(100vw - 28px);min-width:0;flex:none;padding:.35em .55em;box-shadow:0 6px 24px rgba(0,0,0,.55),inset 0 0 12px rgba(0,0,0,.6);opacity:.92;transition:opacity .2s}.mini:hover{opacity:1}@media(max-width:1480px){.tab{font-size:.85em}.topbar h1{font-size:1.1em}}.tab{padding:0 clamp(.45em,.75vw,1.1em)!important}
+/* music player: a small floating panel, bottom-right by default, drag it anywhere by its grip */
+body>.mini,#mini{position:fixed!important;left:0;top:0;right:auto!important;bottom:auto!important;z-index:8999;margin:0!important;width:300px!important;max-width:none!important;min-width:0!important;flex:none!important;height:auto!important;
+ padding:.35em .55em .35em .3em!important;--s:.75;--lift:0px;--tilt:0deg;transform:translateY(var(--lift)) rotate(var(--tilt)) scale(var(--s));transform-origin:0 0;
+ box-shadow:0 6px 24px rgba(0,0,0,.55),inset 0 0 12px rgba(0,0,0,.6);opacity:.94;transition:opacity .2s,box-shadow .25s,transform .25s cubic-bezier(.2,.9,.3,1.3);visibility:hidden}
+#mini.placed{visibility:visible}#mini:hover{opacity:1}
+#mini .mgrip{flex:none;width:14px;align-self:stretch;margin-right:.2em;border-radius:5px;cursor:grab;touch-action:none;
+ background:radial-gradient(circle,#8b949e 1.1px,transparent 1.6px) 0 0/7px 6px,linear-gradient(180deg,#1c2433,#0d121b);box-shadow:inset 0 1px 0 rgba(255,255,255,.08),inset 0 -1px 0 rgba(0,0,0,.6);transition:background-color .2s}
+#mini .mgrip:hover{background:radial-gradient(circle,#58d6ff 1.1px,transparent 1.6px) 0 0/7px 6px,linear-gradient(180deg,#1c2a3d,#0d1520)}
+#mini.drag{--s:.8;--lift:-4px;opacity:1;transition:box-shadow .2s,transform .12s ease-out;box-shadow:0 0 0 1px #58d6ff,0 0 22px rgba(88,214,255,.55),0 22px 44px rgba(0,0,0,.65)}
+#mini.drag .mgrip{cursor:grabbing}
+#mini.land{animation:miniland .5s cubic-bezier(.2,.9,.3,1.4)}
+@keyframes miniland{0%{--s:.8}35%{--s:.71}65%{--s:.77}100%{--s:.75}}
+@property --s{syntax:'<number>';inherits:false;initial-value:.75}
+.mini-ring{position:fixed;z-index:8998;pointer-events:none;border:2px solid #58d6ff;border-radius:12px;animation:miniring .6s ease-out forwards}
+@keyframes miniring{from{opacity:.9;transform:scale(1)}to{opacity:0;transform:scale(1.25)}}@media(max-width:1480px){.tab{font-size:.85em}.topbar h1{font-size:1.1em}}.tab{padding:0 clamp(.45em,.75vw,1.1em)!important}
 .muwrap{display:flex;flex-direction:column;height:100%;padding:1.2vh 1vw;gap:1vh}.muhead{display:flex;align-items:center;gap:.8em;flex:0 0 auto;white-space:nowrap;min-width:0}.muhead>b{flex:none}#mu-cache{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:.4em}#mu-cache>*{flex:none}.muhead button{flex:none;padding:.15em .55em}.muhead b{color:#58d6ff;font-size:1.2em;letter-spacing:.1em}
 .musub{display:flex;gap:.35em}.musubb{border:var(--bw,1px) solid #30363d;background:#161b22;border-radius:calc(8px*var(--rk,1));padding:.35em .9em;font-weight:bold;color:#8b949e;cursor:pointer}.musubb.act{color:#58d6ff;border-color:#58d6ff;box-shadow:0 0 10px #58d6ff44}
 .mugrid{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1.5fr 1.05fr;gap:.8vw}
@@ -1534,6 +1595,8 @@ border:var(--bw,1px) solid rgba(120,200,255,.35);border-radius:calc(16px*var(--r
 .freq div{border-radius:calc(5px*var(--rk,1));padding:.35em .2em;text-align:center;font-size:.78em;color:#fff;text-shadow:0 0 4px #000;transition:background .8s}
 .kv{display:grid;grid-template-columns:1fr auto;gap:.15em .8em;font-size:.9em}.kv b{color:#e6edf3;text-align:right}
 .ok{color:#3fb950}.warnc{color:#d29922}
+.upbox{display:flex;gap:.7em;align-items:center;flex-wrap:wrap;margin:.6em 0 1em;padding:.7em .9em;border:1px solid #1f6feb;border-radius:8px;background:rgba(31,111,235,.08)}.upbox b{color:#58d6ff;letter-spacing:.12em}.upbox button{background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:.35em .9em;cursor:pointer}.upbox .upgo{background:#238636;border-color:#2ea043;font-weight:bold}.upbox ul{margin:.3em 0 0;padding-left:1.2em}
+.relb.upd{box-shadow:0 0 0 2px #3fb950,0 0 10px #3fb950}.relb.upd::after{content:" ⬆";color:#3fb950}
 .hchat{display:flex;gap:.7em;align-items:center;flex-wrap:wrap;padding:.6em .8em;border:1px solid #1f6feb;border-radius:8px;background:rgba(31,111,235,.08)}.hchat b{color:#58d6ff;letter-spacing:.12em}.hchat button{background:#161b22;border:1px solid #30363d;color:#8b949e;border-radius:6px;padding:.4em 1em;cursor:pointer;font-weight:bold}.hchat button.act{color:#fff;border-color:#3fb950;background:rgba(63,185,80,.18);box-shadow:0 0 10px rgba(63,185,80,.3)}
 .hsw{display:inline-flex;gap:0}.hsw button{background:#161b22;border:1px solid #30363d;color:#8b949e;padding:.3em .9em;cursor:pointer}.hsw button:first-child{border-radius:6px 0 0 6px}.hsw button:last-child{border-radius:0 6px 6px 0}.hsw button.act{color:#e6edf3;border-color:#58d6ff;background:rgba(88,214,255,.12)}
 .hcost{padding:.5em .8em;border:1px solid #30363d;border-radius:8px;background:rgba(88,214,255,.05)}.hcost .bar{height:8px;background:#21262d;border-radius:4px;overflow:hidden;margin-top:.4em}.hcost .bar i{display:block;height:100%;background:linear-gradient(90deg,#58d6ff,#a371f7)}
@@ -1760,7 +1823,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><button class=relb onclick="aboutOpen()" title="what's in MONOLITH 2.2">2.2</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 2.3">2.3</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -1780,7 +1843,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 <div class=tab data-t=logs onclick="tab('logs')">📜 Logs <span id=logbadge class=bad></span></div>
 <div class=tab data-t=models onclick="tab('models')">🧬 Models</div>
 </div>
-<div class=mini id=mini><button onclick="muPrev()" title="previous">⏮</button><button id=mu-pp onclick="muToggle()" title="play / pause">▶</button><button onclick="muNext()" title="next">⏭</button>
+<div class=mini id=mini><span class=mgrip id=mgrip title="drag to move the music player (double-click: back to the corner)"></span><button onclick="muPrev()" title="previous">⏮</button><button id=mu-pp onclick="muToggle()" title="play / pause">▶</button><button onclick="muNext()" title="next">⏭</button>
 <canvas id=mu-eqc title="live equalizer"></canvas><div class=mt onclick="tab('music')" title="open Music"><b id=mu-t>🎵 press ▶ for music</b><span id=mu-s>MONOLITH Synth · classical · free</span></div></div>
 <audio id=mu-audio preload=auto></audio><button id=ecobtn style="display:none" class=ecob onclick="ecoCycle()" title="AUTO: full speed while you use the page, slower when idle, no glow when the GPU is busy · ECO: always light · MAX: always full">⚡ AUTO</button><div class=sub id=sub style="display:none">loading…</div></div>
 <div class=pane id=pane-dash>
@@ -1912,8 +1975,12 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=mdl-scroll id=mdl-scroll></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">2.2</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
-<div style="padding:.2em .4em 1em"><div class=g id=about-ver></div><h2>MONOLITH's home. Everything offline, everything in ~/monolith.</h2>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">2.3</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
+<div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
+<label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
+<button onclick="upCheck()">⟳ Check for updates</button><button id=up-go class=upgo style="display:none" onclick="upApply()">⬆ Update now</button>
+<div id=up-list class=g style="flex-basis:100%"></div></div><h2>MONOLITH's home. Everything offline, everything in ~/monolith.</h2>
 <div class=feat>
 <div><b>🤖 AI Chat</b><p>MONOLITH FAST and HIGH in Open WebUI 0.13.4, with brain boot, tools, live charts (Visualizations) and code that saves to Artifacts.</p></div>
 <div><b>📚 Library</b><p>Kiwix shelf of 51 books, 12 drag-and-drop collections (reference, repair, medical, survival, money, books, movies, cartoons, maps, audio, games, rescue).</p></div>
@@ -2781,7 +2848,42 @@ function themeOpen(){document.getElementById('themelist').innerHTML=THEMES.map(t
 <span style="display:flex;height:2.4em;border-radius:calc(6px*var(--rk,1));overflow:hidden;margin-bottom:.5em;border:var(--bw,1px) solid ${t.sw[1]}">${t.sw.map((c,i)=>`<i style="flex:${i<2?2:1};background:${c}"></i>`).join('')}</span>
 <b style="color:${t.sw[2]}">${esc(t.label)}${t.id===THEME?' ✓':''}</b><p>${esc(t.desc)}</p></div>`).join('');document.getElementById('themem').classList.add('open')}
 function themeSet(n){document.cookie='mono-theme='+n+';path=/;max-age=31536000;SameSite=Lax';location.reload()}
-function aboutOpen(){const m=document.getElementById('aboutm');document.getElementById('about-ver').textContent=(document.getElementById('logo').title||'').split('·').slice(0,3).join('·');m.classList.add('open')}
+// ---- floating music player: bottom-right by default, drag by the grip, remembered across reboots
+(function(){const KEY='mono-mini-pos',M=8;let pos=null;try{pos=JSON.parse(localStorage.getItem(KEY)||'null')}catch(e){}
+function el(){return document.getElementById('mini')}
+function size(m){return [m.offsetWidth*.75,m.offsetHeight*.75]}  // its resting size (75%), whatever the animation is doing
+function place(){const m=el();if(!m)return;if(m.parentNode!==document.body)document.body.appendChild(m);
+ const [w,h]=size(m);let x,y;if(pos){x=pos.rx*(innerWidth-w);y=pos.ry*(innerHeight-h)}else{x=innerWidth-w-12;y=innerHeight-h-10}
+ x=Math.max(M,Math.min(innerWidth-w-M,x));y=Math.max(M,Math.min(innerHeight-h-M,y));m.style.left=x+'px';m.style.top=y+'px';m.classList.add('placed')}
+function ring(m){const r=m.getBoundingClientRect(),d=document.createElement('div');d.className='mini-ring';Object.assign(d.style,{left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px'});document.body.appendChild(d);setTimeout(()=>d.remove(),700)}
+function start(ev){const m=el();if(!m||ev.button>0)return;ev.preventDefault();const g=ev.currentTarget;g.setPointerCapture(ev.pointerId);
+ const ox=ev.clientX-parseFloat(m.style.left),oy=ev.clientY-parseFloat(m.style.top);let lx=ev.clientX,vx=0;m.classList.remove('land');m.classList.add('drag');
+ function mv(e){const [w,h]=size(m);vx=vx*.7+(e.clientX-lx)*.3;lx=e.clientX;
+  m.style.left=Math.max(M,Math.min(innerWidth-w-M,e.clientX-ox))+'px';m.style.top=Math.max(M,Math.min(innerHeight-h-M,e.clientY-oy))+'px';
+  m.style.setProperty('--tilt',Math.max(-6,Math.min(6,vx*.6))+'deg')}
+ function up(){g.removeEventListener('pointermove',mv);g.removeEventListener('pointerup',up);g.removeEventListener('pointercancel',up);
+  m.classList.remove('drag');m.style.setProperty('--tilt','0deg');void m.offsetWidth;m.classList.add('land');setTimeout(()=>m.classList.remove('land'),520);
+  const [w,h]=size(m);pos={rx:Math.max(0,Math.min(1,parseFloat(m.style.left)/Math.max(1,innerWidth-w))),ry:Math.max(0,Math.min(1,parseFloat(m.style.top)/Math.max(1,innerHeight-h)))};
+  try{localStorage.setItem(KEY,JSON.stringify(pos))}catch(e){}setTimeout(()=>ring(m),60)}
+ g.addEventListener('pointermove',mv);g.addEventListener('pointerup',up);g.addEventListener('pointercancel',up)}
+function reset(){pos=null;try{localStorage.removeItem(KEY)}catch(e){}const m=el();m.classList.add('land');place();setTimeout(()=>{m.classList.remove('land');ring(m)},60)}
+function init(){const g=document.getElementById('mgrip');if(!g)return;g.addEventListener('pointerdown',start);g.addEventListener('dblclick',reset);place();
+ addEventListener('resize',place);new MutationObserver(()=>{const m=el();if(m&&m.parentNode!==document.body)place()}).observe(document.body,{childList:true,subtree:true})}
+document.readyState==='loading'?document.addEventListener('DOMContentLoaded',init):init();setTimeout(place,1500)})();
+var UPST=null,UPPOLL=0;
+async function upLoad(){try{const d=await fetch('/update/status').then(r=>r.json());UPST=d;
+document.getElementById('relb').classList.toggle('upd',d.state==='available');
+document.getElementById('up-msg').textContent=d.message||'';document.getElementById('up-night').checked=d.nightly!==false;document.getElementById('up-at').textContent='('+(d.at_time||'06:47')+')';
+document.getElementById('up-go').style.display=d.state==='available'?'inline-block':'none';
+const c=(d.commits||[]);document.getElementById('up-list').innerHTML=(d.state==='available'&&c.length?'<b style="color:#e6edf3;letter-spacing:0">What\'s new:</b><ul>'+c.slice(0,12).map(x=>'<li>'+esc(x.title)+' <span class=g>('+esc(x.date)+')</span></li>').join('')+'</ul>':'')+(d.needs_install?'<div class=bad>The last update changed installer settings: run <code>./install.sh</code> once from your MONOLITH folder.</div>':'')+(d.checked?'<div>Last checked '+new Date(d.checked*1000).toLocaleString()+'</div>':'');
+if(d.state==='updating'){clearTimeout(UPPOLL);UPPOLL=setTimeout(upLoad,3000)}}catch(e){if(UPST&&UPST.state==='updating'){clearTimeout(UPPOLL);UPPOLL=setTimeout(upLoad,3000)}}}
+async function upCheck(){document.getElementById('up-msg').textContent='checking GitHub…';const r=await fetch('/update/check',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).catch(()=>({}));if(r.msg)toast(r.msg);upLoad()}
+async function upApply(){if(!confirm('Update MONOLITH now? The dashboard restarts for a moment. If the new version does not come up, MONOLITH rolls back by itself.'))return;
+const r=await fetch('/update/apply',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).catch(()=>({msg:'started'}));toast(r.msg||'updating…');
+const was=(UPST||{}).live_version;let n=0;const t=setInterval(async()=>{n++;try{const d=await fetch('/update/status').then(r=>r.json());if(d.state!=='updating'&&n>3){clearInterval(t);if(d.state==='current'){toast(d.message);setTimeout(()=>location.reload(),1500)}else{toast(d.message);upLoad()}}}catch(e){}if(n>200)clearInterval(t)},3000)}
+async function upSet(on){await fetch('/update/settings',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify({nightly:on})});toast(on?'MONOLITH updates itself every night':'Nightly updates off. Use Check for updates.')}
+setTimeout(upLoad,4000);setInterval(upLoad,600000);
+function aboutOpen(){upLoad();const m=document.getElementById('aboutm');document.getElementById('about-ver').textContent=(document.getElementById('logo').title||'').split('·').slice(0,3).join('·');m.classList.add('open')}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){document.getElementById('aboutm').classList.remove('open');document.getElementById('themem').classList.remove('open')}});
 var MU={ctx:null,voiceCapture:false,st:null,queue:[],qi:-1,hist:[],title:'',sub:'',vol:+(localStorage.getItem('mu-vol')||.7),stations:[],info:{},lists:{},mtab:localStorage.getItem('mu-mtab')||'synth',
 paused:false,playId:0,retryTimer:null,lastPlayAt:Number(localStorage.getItem('mu-last-play-at'))||0,
@@ -6638,6 +6740,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps({"version": VERSION, "pid": os.getpid()}))
         if u.path == "/harness/state":
             return self.send(json.dumps(harness_state()))
+        if u.path == "/update/status":
+            return self.send(json.dumps(update_status()))
         if u.path == "/harness/store":
             return self.send(json.dumps(harness_store(parse_qs(u.query))))
         if u.path == "/harness/detail":
@@ -6787,6 +6891,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps({"msg": "send a complete JSON object"}), code=400)
         if u == "/harness/set":
             return self.send(json.dumps(harness_set(body)))
+        if u in ("/update/check", "/update/apply", "/update/settings"):
+            return self.send(json.dumps(update_action(u, body)))
         if u == "/harness/chat":
             return self.send(json.dumps(chat_switch(body)))
         if u == "/harness/ext":

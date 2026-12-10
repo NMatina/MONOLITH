@@ -162,6 +162,12 @@ for p in "$ROOT"/config/models/*.env; do
 done
 ok "model profiles: $(ls "$CFG_DIR/models" | tr '\n' ' ')"
 
+# where this copy lives: the nightly updater pulls here
+if grep -q '^MONOLITH_SRC=' "$CONF"; then sudo sed -i "s#^MONOLITH_SRC=.*#MONOLITH_SRC=$ROOT#" "$CONF"; else echo "MONOLITH_SRC=$ROOT" | sudo tee -a "$CONF" >/dev/null; fi
+grep -q '^MONOLITH_UPDATE_AT=' "$CONF" || echo "MONOLITH_UPDATE_AT=06:47" | sudo tee -a "$CONF" >/dev/null
+# shellcheck source=/dev/null
+. "$CONF"
+
 # ---------------------------------------------------------------- 3. code
 say "Installing the code into $PREFIX"
 sudo mkdir -p "$PREFIX"
@@ -176,6 +182,7 @@ sudo cp "$ROOT/VERSION" "$PREFIX/VERSION"
 sudo chown -R root:root "$PREFIX"; sudo chmod -R go-w "$PREFIX"
 sudo chmod 755 "$PREFIX"/bin/* "$PREFIX"/tools/* "$PREFIX"/selfdev/*.py "$PREFIX"/agent/*.py "$PREFIX"/dashboard/*.py "$PREFIX"/harness/monolith-harness
 sudo install -o root -g root -m 755 "$ROOT/bin/monolith-deploy" /usr/local/sbin/monolith-deploy
+sudo install -o root -g root -m 755 "$ROOT/bin/monolith-update" /usr/local/sbin/monolith-update
 for t in downloads kiwix-get kiwix-progress kiwix-promote kiwix-resume kiwix-status monolith-backup-status; do
     sudo ln -sfn "$PREFIX/tools/$t" "/usr/local/bin/$t"
 done
@@ -269,7 +276,7 @@ fi
 # ---------------------------------------------------------------- 6. services
 say "Services"
 render() { sed -e "s#@USER@#$ME#g" -e "s#@HOME@#$HOME#g" -e "s#@PREFIX@#$PREFIX#g" -e "s#@DATA@#$DATA#g" \
-               -e "s#@NIGHT_START@#${MONOLITH_NIGHT_START:-02:37}#g" "$1"; }
+               -e "s#@NIGHT_START@#${MONOLITH_NIGHT_START:-02:37}#g" -e "s#@UPDATE_AT@#${MONOLITH_UPDATE_AT:-06:47}#g" "$1"; }
 for f in "$ROOT"/services/*.service "$ROOT"/services/*.timer; do
     render "$f" | sudo tee "/etc/systemd/system/$(basename "$f")" >/dev/null
 done
@@ -286,7 +293,7 @@ except Exception: print(True)' "$DATA/state/harness/state.json")" = True ]; then
 else
     sudo systemctl disable --now monolith-harness >/dev/null 2>&1 || true
 fi
-for t in monolith-selfdev-night.timer monolith-repos.timer; do
+for t in monolith-selfdev-night.timer monolith-repos.timer monolith-update.timer; do
     sudo systemctl enable --now "$t" >/dev/null 2>&1 && ok "$t scheduled"
 done
 systemctl --user daemon-reload; systemctl --user enable monolith-bootcheck >/dev/null 2>&1 || true
@@ -332,6 +339,7 @@ echo "Open it:          type  monolith  in a terminal, or go to  monolith/  in y
 echo "Agent tools:      in Open WebUI, Admin > Settings > Tools: add http://127.0.0.1:8832 with the key from:  monolith agent-token"
 echo "Night improving:  Settings > MONOLITH > tick \"Improve every night\""
 echo "Coding harness:   the Harness tab at http://monolith (or: monolith harness)"
+echo "Updates:          click the version badge next to MONOLITH (nightly at ${MONOLITH_UPDATE_AT:-06:47}, switch it off there)"
 if [ "$LEGACY" = 1 ]; then
     echo "Old setup saved:  $BK  (delete it once you're happy)"
     echo "Wake word:        retrain it for the new name:  python3 ~/monolith/apps/voice/hey-monolith.py --train-wake \"Hey Monolith\""

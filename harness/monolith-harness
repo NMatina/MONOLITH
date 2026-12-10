@@ -164,6 +164,8 @@ def apply(st=None, cat=None):
     if qwen_on:
         block += ["- id: qwen38", "  config:", "    dialect: llamacpp", "    baseURL: http://127.0.0.1:%d/v1" % PROXY_PORT,
                   "    model: %s" % alias, "    displayName: MONOLITH %s" % alias, "    contextWindow: %d" % ctx,
+                  "    thinkingBudgets:", "      low: 2048", "      high: 4096", "      xhigh: 8192",
+                  "    defaultEffort: high",
                   "- id: agent-default-model", "  config:", "    provider: qwen38", "    model: %s" % alias]
     block.append(END)
     path = os.path.join(PROFILE, "cordis.patch.yml")
@@ -364,6 +366,24 @@ def record_overhead(base, body, signature):
     write_atomic(COSTS, json.dumps(costs, indent=1) + "\n")
 
 
+# Qwen4's chat template knows only these thinking levels; DSH plugins also ask for "medium" or "minimal".
+EFFORT_MAP = {"medium": "high", "minimal": "low", "none": "off"}
+
+
+def fix_effort(body):
+    """Translate thinking levels the model does not accept. Returns the body unchanged when nothing needs it."""
+    try:
+        req = json.loads(body)
+    except ValueError:
+        return body
+    changed = False
+    for holder in (req, req.get("chat_template_kwargs") if isinstance(req.get("chat_template_kwargs"), dict) else None):
+        if holder and holder.get("reasoning_effort") in EFFORT_MAP:
+            holder["reasoning_effort"] = EFFORT_MAP[holder["reasoning_effort"]]
+            changed = True
+    return json.dumps(req).encode() if changed else body
+
+
 def relay(signature):
     import http.client
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -386,6 +406,8 @@ def relay(signature):
                     seen["done"] = True
                 except Exception as e:
                     print("relay: could not measure: %s" % e, flush=True)
+            if body and self.command == "POST" and self.path.endswith("/chat/completions"):
+                body = fix_effort(body)
             hdrs = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "content-length",
                                                                              "transfer-encoding", "keep-alive")}
             try:

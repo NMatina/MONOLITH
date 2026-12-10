@@ -16,6 +16,9 @@ MONOLITH_BRAIN_URL=http://127.0.0.1:18080
 MONOLITH_NIGHT_START=02:37
 MONOLITH_NIGHT_END=06:30
 MONOLITH_NIGHT_IDLE_MIN=15
+
+# Nightly update from GitHub (switch it on or off in the dashboard: click the version badge)
+MONOLITH_UPDATE_AT=06:47
 # Biggest model the night run may load, in GB (default: RAM + VRAM - 8)
 #MONOLITH_NIGHT_MAX_GB=120
 

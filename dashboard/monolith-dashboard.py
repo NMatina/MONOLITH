@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 2.9 · 2026-12-10"
-RELEASE = "2.9"
+VERSION = "MONOLITH 3.0 · 2026-12-10"
+RELEASE = "3.0"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -103,12 +103,21 @@ def models_act(body):
         if r.get("error"):
             return {"msg": "could not start: " + r["error"]}
         return {"ok": True, "msg": "⬇ downloading %s %s (%.1f GB)" % (repo, quant, (r.get("total") or 0) / 1e9)}
-    if act in ("cancel", "resume"):
+    if act in ("stop", "resume", "remove"):
         jid = str(body.get("id", ""))
-        if not re.fullmatch(r"[0-9]{1,12}-[A-Za-z0-9-]{1,80}", jid):
+        if not re.fullmatch(r"[0-9]{1,12}-[A-Za-z0-9-]{1,80}|hf-[0-9a-f]{16}", jid):
             return {"msg": "unknown download"}
-        r = models_query(act, jid, timeout=30)
-        return {"msg": r.get("error") or ("paused (the part already here is kept)" if act == "cancel" else "resuming")}
+        r = models_query(act, jid, timeout=60)
+        _TTL.pop("models_state", None)
+        return {"msg": r.get("error") or r.get("msg") or "done"}
+    if act == "delete":
+        path = str(body.get("path", ""))
+        if not (path.startswith("/") and path.endswith(".gguf") and "\n" not in path):
+            return {"msg": "pick an installed model"}
+        with MODELS_LOCK:
+            r = models_query("delete", path, timeout=120)
+        _TTL.pop("models_state", None)
+        return {"msg": r.get("error") or r.get("msg")}
     return {"msg": "unknown action"}
 
 
@@ -1662,7 +1671,7 @@ body{background:#0d1117;color:#c9d1d9;font:clamp(11px,0.72vw,14px) var(--font,ui
 .mrow{border:1px solid #30363d;border-radius:10px;padding:10px 12px;margin-bottom:8px;background:#0d1117;display:flex;gap:12px;align-items:center}
 .mrow[draggable=true]{cursor:grab}.mrow:hover{border-color:color-mix(in srgb,var(--ma) 50%,#30363d)}
 .mrow .mi{flex:1;min-width:0}.mrow .mi b{color:#e6edf3}.mrow .mp{color:#6e7681;font-size:.78em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mrow .ms{display:flex;gap:4px}
+.mrow .ms{display:flex;gap:4px}.mrow .mda{display:flex;gap:6px;flex:none}.mrow .mda .mbtn{min-width:6.5em}
 .mrow .ms button{width:2.1em;font-weight:800}
 .mrow .ms button[data-s=low]{color:#3fb950}.mrow .ms button[data-s=medium]{color:#58d6ff}.mrow .ms button[data-s=high]{color:#a371f7}.mrow .ms button[data-s=ultra]{color:#ff5fa2}
 .mrow .ms button.in{background:currentColor}.mrow .ms button.in span{color:#0d1117}
@@ -2114,7 +2123,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 2.9">2.9</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 3.0">3.0</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2274,7 +2283,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=mdl-scroll id=mdl-mine>
 <div class=mdl-h>BRAIN SLOTS</div><div class=mslots id=mslots></div>
 <div class=mdl-h>WHERE THE SLOTS SHOW UP</div><div class=mhar id=mhar></div>
-<div id=mdl-dlwrap style="display:none"><div class=mdl-h>DOWNLOADING</div><div id=mdl-dl></div></div>
+<div id=mdl-dlwrap style="display:none"><div class=mdl-h>DOWNLOADS</div><div id=mdl-dl></div></div>
 <div class=mdl-h>INSTALLED <span id=mdl-n></span></div><div id=mdl-inst></div>
 </div>
 <div class="mdl-scroll mlib" id=mdl-lib style="display:none">
@@ -2282,7 +2291,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">2.9</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">3.0</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2417,7 +2426,7 @@ async function loadModels(){clearTimeout(MD.t);try{MD.d=await fetch('/models/sta
 const busy=MD.d&&((MD.d.downloads||[]).some(j=>j.state==='downloading'||j.state==='queued')||(MD.d.slots||[]).some(s=>s.status==='loading'));
 if(document.getElementById('pane-models').classList.contains('act'))MD.t=setTimeout(loadModels,busy?2500:10000)}
 const mgb=g=>g>=100?g.toFixed(0)+' GB':g.toFixed(1)+' GB';
-const mfit={gpu:'⚡ all on GPU',mixed:'◐ GPU + RAM (slower)',no:'✕ too big here'};
+const mfit={gpu:'⚡ all on GPU',mixed:'◐ GPU + RAM (slower)',no:'✕ too big for this machine now'};
 function mtitle(m){return (m.title&&m.title!==m.key?m.title+' ':'')+(m.quant||'')}
 function mdlRender(){const d=MD.d;if(!d)return;const hw=d.hw||{};
 document.getElementById('mdl-sub').textContent=`${(hw.gpus||[]).length} GPU · ${hw.vram_gb||0} GB VRAM · ${hw.ram_gb||0} GB RAM`+(d.router?' · slot mode':'');
@@ -2441,17 +2450,19 @@ document.getElementById('mhar').innerHTML=filled.length?
 const dl=d.downloads||[];document.getElementById('mdl-dlwrap').style.display=dl.length?'block':'none';
 document.getElementById('mdl-dl').innerHTML=dl.map(j=>{const pct=j.total?Math.min(100,100*j.done/j.total):0;const eta=j.rate>0&&j.total?Math.round((j.total-j.done)/j.rate/60):null;
 return `<div class=mrow><div class=mi><b>${esc(j.repo)}</b> <span class=mchip>${esc(j.quant)}</span> <span class="mchip ${j.state==='done'?'loaded':j.state==='downloading'?'loading':j.state==='failed'?'bad':''}">${esc(j.state)}</span>
-<div class=mp>${j.total?`${gb(j.done)} of ${gb(j.total)} · ${pct.toFixed(1)}%`:gb(j.done)+' so far'}${j.rate>0&&j.state==='downloading'?` · ${(j.rate/1e6).toFixed(0)} MB/s`:''}${eta!==null&&j.state==='downloading'?` · about ${eta<60?eta+' min':(eta/60).toFixed(1)+' h'} left`:''}${j.external?' · started outside MONOLITH':''}${j.error?' · '+esc(j.error):''}</div>
+<div class=mp>${j.total?`${gb(j.done)} of ${gb(j.total)} · ${pct.toFixed(1)}%`:gb(j.done)+' so far'}${j.rate>0&&j.state==='downloading'?` · ${(j.rate/1e6).toFixed(0)} MB/s`:''}${eta!==null&&j.state==='downloading'?` · about ${eta<60?eta+' min':(eta/60).toFixed(1)+' h'} left`:''}${j.external?` · ${j.parts} part${j.parts===1?'':'s'} · started with hf download`:''}${j.error?' · '+esc(j.error):''}</div>
 ${j.total?`<div class=mdlbar><i style="width:${pct}%"></i></div>`:''}</div>
-${j.external?'':j.state==='downloading'||j.state==='queued'?`<button class=mbtn onclick="mpost({act:'cancel',id:'${esc(j.id)}'}).then(loadModels)">Pause</button>`:j.state!=='done'?`<button class="mbtn go" onclick="mpost({act:'resume',id:'${esc(j.id)}'}).then(loadModels)">Resume</button>`:''}</div>`}).join('');
+<div class=mda>${j.state==='downloading'||j.state==='queued'?`<button class=mbtn onclick="mdo('stop','${esc(j.id)}')">⏸ Stop</button>`:j.state!=='done'?`<button class="mbtn go" ${j.external&&!j.can_resume?'disabled title="Started outside MONOLITH before 2.9: remove it and download that size from the Library"':''} onclick="mdo('resume','${esc(j.id)}')">▶ Resume</button>`:''}<button class=mbtn onclick="mdo('remove','${esc(j.id)}','${esc(j.repo+' '+j.quant)}',${j.state==='done'})">🗑 ${j.state==='done'?'Clear':'Remove'}</button></div></div>`}).join('');
 const q=(document.getElementById('mdl-q').value||'').toLowerCase();const inst=(d.installed||[]).filter(m=>!q||(m.title+' '+m.quant+' '+m.path).toLowerCase().includes(q));
 const inSlot={};(d.slots||[]).forEach(s=>{if(s.path)(inSlot[s.path]=inSlot[s.path]||[]).push(s.slot)});
 document.getElementById('mdl-n').textContent=`· ${(d.installed||[]).length} model${(d.installed||[]).length===1?'':'s'} · ${mgb((d.installed||[]).reduce((a,m)=>a+m.gb,0))}`;
 document.getElementById('mdl-inst').innerHTML=inst.length?inst.map(m=>`<div class=mrow draggable=${m.complete} ondragstart="event.dataTransfer.setData('text/plain',this.dataset.p)" data-p="${esc(m.path)}">
 <div class=mi><b>${esc(m.title||m.key)}</b> <span class=mchip>${esc(m.quant||'?')}</span>${m.size_label?`<span class=mchip>${esc(m.size_label)}</span>`:''}<span class="mchip ${m.fit}">${mfit[m.fit]}</span>${m.vision?'<span class=mchip>👁 vision</span>':''}${m.mtp?'<span class=mchip>⚡ MTP</span>':''}${m.ctx_max?`<span class=mchip>${Math.round(m.ctx_max/1024)}K max context</span>`:''}${m.complete?'':`<span class="mchip bad">${m.parts}/${m.parts_total} parts</span>`}
 <div class=mp title="${esc(m.path)}">${esc(m.folder)}</div></div><div class=mgb>${mgb(m.gb)}</div>
-<div class=ms title="Put in slot">${MSL.map(k=>`<button class="mbtn ${(inSlot[m.path]||[]).includes(k)?'in':''}" data-s=${k} ${m.complete?'':'disabled'} onclick="mset('${k}',this.closest('.mrow').dataset.p)"><span>${k[0].toUpperCase()}</span></button>`).join('')}</div></div>`).join('')
+<div class=ms title="Put in slot">${MSL.map(k=>`<button class="mbtn ${(inSlot[m.path]||[]).includes(k)?'in':''}" data-s=${k} ${m.complete?'':'disabled'} onclick="mset('${k}',this.closest('.mrow').dataset.p)"><span>${k[0].toUpperCase()}</span></button>`).join('')}<button class=mbtn title="Delete this model from disk" ${(inSlot[m.path]||[]).length?'disabled':''} onclick="mdel(this.closest('.mrow').dataset.p,'${esc(mtitle(m))}',${m.gb})">🗑</button></div></div>`).join('')
 :`<div class=mdl-empty>No models found in ${(d.roots||[]).map(esc).join(', ')||'~/models'}.<br>Open the 📚 LIBRARY to get one.</div>`}
+async function mdo(act,id,name,done){if(act==='remove'&&!done&&!confirm(`Stop ${name} and delete what it downloaded so far? Finished models are not touched.`))return;await mpost({act,id});loadModels()}
+async function mdel(path,name,g){if(!confirm(`Delete ${name} (${mgb(g)}) from disk? This cannot be undone.`))return;await mpost({act:'delete',path});loadModels()}
 function mdrop(e,slot){e.preventDefault();e.currentTarget.classList.remove('drop');const p=e.dataTransfer.getData('text/plain');if(p)mset(slot,p)}
 async function mset(slot,path){toast('⏳ '+slot.toUpperCase()+(path==='none'?' cleared':' set')+', telling the brain…');await mpost({act:'assign',slot,path});loadModels()}
 async function libFind(){const q=document.getElementById('ml-q').value.trim();document.getElementById('ml-sub').textContent='searching…';
@@ -2464,8 +2475,8 @@ async function libOpen(el){const repo=el.dataset.r;el.classList.toggle('open');i
 let d;try{d=await fetch('/models/files?repo='+encodeURIComponent(repo)).then(r=>r.json())}catch(e){d={error:String(e)}}
 if(d.error){box.innerHTML='<div class=g>'+esc(d.error)+'</div>';return}
 box.innerHTML=`<table>${(d.quants||[]).map(q=>`<tr class="${q.quant===d.best?'best':''}"><td><b>${esc(q.quant)}</b>${q.quant===d.best?' <span class="mchip loaded">best fit here</span>':''}</td><td class=mgb>${mgb(q.gb)}</td><td><span class="mchip ${q.fit}">${mfit[q.fit]}</span></td><td>${q.files>1?q.files+' parts':''}</td>
-<td style="text-align:right"><button class="mbtn go" ${q.fit==='no'?'disabled':''} onclick="mget('${esc(repo)}','${esc(q.quant)}',${q.gb})">⬇ Download</button></td></tr>`).join('')}</table>${(d.side||[]).some(s=>/mmproj/i.test(s.path))?'<div class=g style="margin-top:4px">👁 vision file comes with it</div>':''}`}
-async function mget(repo,quant,g){if(!confirm(`Download ${repo} ${quant} (${mgb(g)})? It resumes if stopped.`))return;const r=await mpost({act:'download',repo,quant});if(r&&r.ok)mdlView('mine');loadModels()}
+<td style="text-align:right"><button class="mbtn go" onclick="mget('${esc(repo)}','${esc(q.quant)}',${q.gb},'${q.fit}')">⬇ Download</button></td></tr>`).join('')}</table>${(d.side||[]).some(s=>/mmproj/i.test(s.path))?'<div class=g style="margin-top:4px">👁 vision file comes with it</div>':''}`}
+async function mget(repo,quant,g,fit){if(!confirm(`Download ${repo} ${quant} (${mgb(g)})? It resumes if stopped.`+(fit==='no'?'\n\nIt is too big to run on this machine as it is now (fine if more graphics cards are coming).':'')))return;const r=await mpost({act:'download',repo,quant});if(r&&r.ok)mdlView('mine');loadModels()}
 async function log(k){if(open_[k]){delete open_[k];go();return}const r=await fetch('/log?key='+encodeURIComponent(k)).then(r=>r.text());open_[k]=r||'(empty log)';go()}
 var GO_N=0,SVC={};
 function svcShow(s){for(const k of ['ai','lib']){const up=s[k]!==false,el=document.getElementById('sd-'+k),f=document.getElementById('f-'+k);if(el)el.classList.toggle('on',!up);

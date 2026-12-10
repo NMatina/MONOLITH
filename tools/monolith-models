@@ -8,7 +8,8 @@ downloads, and the library of models you can get. The dashboard Models tab drive
   monolith-models library [WORDS]          models on Hugging Face (GGUF), most downloaded first (JSON)
   monolith-models files REPO               the sizes a repo offers, with what fits this machine (JSON)
   monolith-models download REPO QUANT      download in the background (resumes), shows in `state`
-  monolith-models cancel JOB               stop a download (the part already here is kept for resume)
+  monolith-models stop|resume|remove JOB   pause a download / carry on / stop it and delete its unfinished files
+  monolith-models delete PATH              delete an installed model (not while a slot uses it)
   monolith-models preset                   rewrite the brain's slot file (models.ini) and tell the brain
   monolith-models fetch JOBFILE            (internal) the download worker
 
@@ -103,7 +104,7 @@ def fit(gb, hw):
     """gpu: all on the graphics cards. mixed: experts in system RAM (slower). no: too big for this machine."""
     if gb + min(8, max(1.5, hw["vram_gb"] * 0.15)) <= hw["vram_gb"]:  # room left for the context
         return "gpu"
-    if gb + 6 <= hw["vram_gb"] + hw["ram_gb"] * 0.85 - 6:
+    if gb + 3 <= hw["vram_gb"] + hw["ram_gb"]:  # experts in system RAM (llama.cpp maps the file)
         return "mixed"
     return "no"
 
@@ -546,32 +547,112 @@ def jobs():
     return out + hf_partial()
 
 
-def hf_partial():
-    """Downloads started outside MONOLITH (hf download): .incomplete files in the Hugging Face cache or a model folder."""
+EXT = os.path.join(DATA, "state", "models", "external.json")
+
+
+def hf_procs():
+    """Running `hf download` / `huggingface-cli download` processes: pid, command line, and the folder they fill."""
     out = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            argv = open("/proc/%s/cmdline" % pid, "rb").read().split(b"\0")
+            argv = [a.decode("utf-8", "replace") for a in argv if a]
+            cwd = os.readlink("/proc/%s/cwd" % pid)
+        except OSError:
+            continue
+        if "download" not in argv or not any(os.path.basename(a) in ("hf", "huggingface-cli") for a in argv[:3]):
+            continue
+        local, inc = "", []
+        for i, a in enumerate(argv):
+            if a == "--include":
+                inc += [x for x in argv[i + 1:] if not x.startswith("-")][:50]
+            elif a.startswith("--include="):
+                inc.append(a.split("=", 1)[1])
+            if a == "--local-dir" and i + 1 < len(argv):
+                local = argv[i + 1]
+            elif a.startswith("--local-dir="):
+                local = a.split("=", 1)[1]
+        local = os.path.normpath(os.path.join(cwd, os.path.expanduser(local))) if local else ""
+        out.append({"pid": int(pid), "argv": argv, "cwd": cwd, "local": local, "include": inc})
+    return out
+
+
+def proc_fills(p, local, sub):
+    """Is this hf process filling <local>/<sub>? (--include picks the folders; none means everything)"""
+    import fnmatch
+    if not local or p["local"] != local:
+        return False
+    if not p["include"] or not sub:
+        return True
+    return any(fnmatch.fnmatch(sub + "/x.gguf", pat) or pat.startswith(sub + "/") or fnmatch.fnmatch(sub, pat.split("/")[0])
+               for pat in p["include"])
+
+
+def hf_partial():
+    """Downloads started outside MONOLITH (hf download): .incomplete files, one row per folder they are going into."""
+    import hashlib
+    ext = read_json(EXT, {})
+    procs = hf_procs()
+    groups = {}
     places = [os.path.join(HOME, ".cache", "huggingface", "hub")] + roots()
     for root in places:
         for dirpath, dirs, files in os.walk(root):
             dirs[:] = [d for d in dirs if d != "blobs" or "huggingface" in root]
-            for n in files:
-                if n.endswith(".incomplete"):
-                    p = os.path.join(dirpath, n)
-                    try:
-                        st = os.stat(p)
-                    except OSError:
-                        continue
-                    active = time.time() - st.st_mtime < 60
-                    out.append({"id": "hf:" + p, "repo": dirpath.replace(root, "").strip("/") or os.path.basename(root),
-                                "quant": n[:-11][:40], "done": st.st_size, "total": 0, "external": True,
-                                "state": "downloading" if active else "stopped"})
+            inc = [n for n in files if n.endswith(".incomplete")]
+            if not inc:
+                continue
+            g = groups.setdefault(dirpath, {"files": 0, "done": 0, "fresh": 0})
+            for n in inc:
+                try:
+                    st = os.stat(os.path.join(dirpath, n))
+                except OSError:
+                    continue
+                g["files"] += 1
+                g["done"] += st.st_size
+                g["fresh"] = max(g["fresh"], st.st_mtime)
+    out, seen = [], set()
+    for d, g in groups.items():
+        # <model folder>/.cache/huggingface/download/<size folder>  ->  "<model folder> · <size folder>"
+        parts = d.split(os.sep + ".cache" + os.sep + "huggingface" + os.sep + "download")
+        local = parts[0] if len(parts) == 2 else ""
+        sub = parts[1].strip(os.sep) if len(parts) == 2 else ""
+        jid = "hf-" + hashlib.sha1(d.encode()).hexdigest()[:16]
+        seen.add(jid)
+        mine = [p for p in procs if proc_fills(p, local, sub)]
+        if mine:  # remember how it was started, so Resume can start it again
+            ext[jid] = {"dir": d, "local": local, "sub": sub, "argv": mine[0]["argv"], "cwd": mine[0]["cwd"]}
+        else:
+            ext.setdefault(jid, {"dir": d, "local": local, "sub": sub})
+        active = bool(mine) or (time.time() - g["fresh"] < 60 and not ext[jid].get("argv"))
+        out.append({"id": jid, "repo": os.path.basename(local) if local else os.path.basename(d), "quant": sub or "(files)",
+                    "done": g["done"], "total": 0, "parts": g["files"], "external": True,
+                    "can_resume": bool(ext[jid].get("argv")), "state": "downloading" if active else "stopped"})
+    write_json(EXT, {k: v for k, v in ext.items() if k in seen})
     return out
 
 
-def cancel(jid):
-    p = os.path.join(JOBS, jid + ".json")
-    j = read_json(p, None)
-    if not j:
-        sys.exit("no such download")
+def job_path(jid):
+    if not re.fullmatch(r"[0-9]{1,12}-[A-Za-z0-9-]{1,80}", jid):
+        sys.exit("unknown download")
+    return os.path.join(JOBS, jid + ".json")
+
+
+def stop(jid):
+    if jid.startswith("hf-"):
+        e = read_json(EXT, {}).get(jid) or sys.exit("unknown download")
+        n = 0
+        for p in hf_procs():
+            if proc_fills(p, e.get("local"), e.get("sub")):
+                try:
+                    os.kill(p["pid"], signal.SIGTERM)
+                    n += 1
+                except OSError:
+                    pass
+        return {"msg": "stopped" if n else "it was not running"}
+    p = job_path(jid)
+    j = read_json(p, None) or sys.exit("unknown download")
     if j.get("pid"):
         try:
             os.kill(j["pid"], signal.SIGTERM)
@@ -579,19 +660,86 @@ def cancel(jid):
             pass
     j["state"] = "cancelled"
     write_json(p, j)
-    return j
+    return {"msg": "stopped (what is already here is kept, Resume carries on)"}
 
 
 def resume(jid):
-    p = os.path.join(JOBS, jid + ".json")
-    j = read_json(p, None)
-    if not j:
-        sys.exit("no such download")
+    if jid.startswith("hf-"):
+        e = read_json(EXT, {}).get(jid) or sys.exit("unknown download")
+        if not e.get("argv"):
+            sys.exit("MONOLITH did not see how this one was started. Remove it, then download that size from the Library")
+        if any(proc_fills(p, e.get("local"), e.get("sub")) for p in hf_procs()):
+            return {"msg": "already running"}
+        log = open(os.path.join(os.path.dirname(EXT), jid + ".log"), "a")
+        subprocess.Popen(e["argv"], cwd=e.get("cwd") or HOME, start_new_session=True, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        return {"msg": "resuming"}
+    p = job_path(jid)
+    j = read_json(p, None) or sys.exit("unknown download")
     j.update(state="queued", error=None)
     write_json(p, j)
     subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "fetch", p], start_new_session=True,
                      stdout=subprocess.DEVNULL, stderr=open(p[:-5] + ".log", "a"))
-    return j
+    return {"msg": "resuming"}
+
+
+def remove(jid):
+    """Stop a download and delete its unfinished files. Finished model files are never touched here."""
+    freed = 0
+    if jid.startswith("hf-"):
+        ext = read_json(EXT, {})
+        e = ext.get(jid) or sys.exit("unknown download")
+        stop(jid)
+        time.sleep(1)
+        d = e["dir"]
+        if not any(os.path.realpath(d).startswith(os.path.realpath(r) + os.sep) for r in roots() + [os.path.join(HOME, ".cache")]):
+            sys.exit("that folder is outside the model folders")
+        for n in os.listdir(d):
+            if n.endswith(".incomplete") or n.endswith(".lock"):
+                fp = os.path.join(d, n)
+                freed += os.path.getsize(fp)
+                os.remove(fp)
+        ext.pop(jid, None)
+        write_json(EXT, ext)
+    else:
+        p = job_path(jid)
+        j = read_json(p, None) or sys.exit("unknown download")
+        stop(jid)
+        time.sleep(1)
+        for f in j.get("files", []):
+            part = os.path.join(j["dest"], f["path"]) + ".part"
+            if os.path.exists(part):
+                freed += os.path.getsize(part)
+                os.remove(part)
+        for ext_ in (".json", ".log"):
+            try:
+                os.remove(p[:-5] + ext_)
+            except OSError:
+                pass
+    return {"msg": "removed, %.1f GB freed" % (freed / 1e9)}
+
+
+def delete_model(path):
+    """Delete an installed model (all its parts). Refused while a slot uses it."""
+    path = os.path.realpath(path)
+    ms = [m for m in installed(hardware()) if os.path.realpath(m["path"]) == path]
+    if not ms:
+        sys.exit("not an installed model")
+    if path in [os.path.realpath(v) for v in slots().values() if v]:
+        sys.exit("a slot uses this model: clear the slot first")
+    m = ms[0]
+    freed = 0
+    for n in os.listdir(m["folder"]):
+        if n.endswith(".gguf") and not SIDE.search(n) and (PARTS.sub("", n) == PARTS.sub("", m["file"]) or n == m["file"]):
+            fp = os.path.join(m["folder"], n)
+            freed += os.path.getsize(fp)
+            os.remove(fp)
+    return {"msg": "deleted %s, %.1f GB freed" % (m["title"], freed / 1e9)}
+
+
+def download_order(j):
+    """Finished first, then the ones downloading now, then paused / stopped / failed; newest first in each."""
+    rank = {"done": 0, "downloading": 1, "queued": 1}.get(j.get("state"), 2)
+    return (rank, -(j.get("finished") or j.get("started") or 0))
 
 
 def state():
@@ -612,7 +760,7 @@ def state():
         e = env()
         single = {"path": e.get("MONOLITH_MODEL"), "alias": alias, "loaded": bool(have)}
     return {"hw": hw, "slots": slot_rows, "router": router, "single": single, "alias": alias,
-            "installed": installed(hw), "downloads": jobs(), "roots": roots()}
+            "installed": installed(hw), "downloads": sorted(jobs(), key=download_order), "roots": roots()}
 
 
 def main(a):
@@ -630,10 +778,14 @@ def main(a):
         out.pop("_raw")
     elif cmd == "download" and len(a) in (3, 4):
         out = download(a[1], a[2], a[3] if len(a) == 4 else None)
-    elif cmd == "cancel" and len(a) == 2:
-        out = cancel(a[1])
+    elif cmd in ("stop", "cancel") and len(a) == 2:
+        out = stop(a[1])
     elif cmd == "resume" and len(a) == 2:
         out = resume(a[1])
+    elif cmd == "remove" and len(a) == 2:
+        out = remove(a[1])
+    elif cmd == "delete" and len(a) == 2:
+        out = delete_model(a[1])
     elif cmd == "preset":
         out = {"preset": write_preset()}
         sync_harness()

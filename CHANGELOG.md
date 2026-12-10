@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0 (2026-12-10)
+
+- **Downloads: Stop, Resume and Remove on every row.** Remove stops the download and deletes only its unfinished files. Downloads started with `hf download` are grouped into one row per size (not one per file), can be stopped and, once MONOLITH has seen them running, resumed with the same command. Finished downloads come first, then the ones downloading, then paused or stopped ones.
+- **Delete installed models** (🗑, refused while a slot uses it).
+- Models that fit graphics memory plus RAM are marked GPU + RAM (a 62 GB Q8 on 6 GB + 64 GB was wrongly called too big). The Library lets you download sizes too big for the machine today, with a warning, for cards that are on their way.
+
 ## 2.9 (2026-12-10)
 
 - **New Models tab.** Four brain slots, **LOW · MEDIUM · HIGH · ULTRA**. Drag an installed model onto a slot (or pick it from the list) and the brain serves it: each slot shows loaded / loading / idle, with Load now and Unload. The strongest filled slot is the DEFAULT, the name every app already uses (`qwen4`).

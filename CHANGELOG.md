@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.4 (2026-12-10)
+
+- DSH no longer fails with "Loading model" right after the brain restarts: the relay holds the message until the brain is ready (up to 5 minutes).
+
 ## 2.3 (2026-12-10)
 
 - **Updates.** Click the version badge: Check for updates, see what's new, Update now. **Update every night** (on by default, 06:47, after the self-improvement window). Every update is health-checked and rolls back by itself if the dashboard doesn't come up. The badge glows green when an update is waiting.

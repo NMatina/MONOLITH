@@ -384,6 +384,23 @@ def fix_effort(body):
     return json.dumps(req).encode() if changed else body
 
 
+def wait_for_brain(host, limit=300):
+    """While the brain is still loading its model (HTTP 503), hold the request instead of failing the turn."""
+    import http.client
+    end = time.time() + limit
+    while time.time() < end:
+        try:
+            c = http.client.HTTPConnection(host, timeout=5)
+            c.request("GET", "/health")
+            code = c.getresponse().status
+            c.close()
+            if code != 503:
+                return
+        except OSError:
+            pass  # restarting: keep waiting too
+        time.sleep(3)
+
+
 def relay(signature):
     import http.client
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -408,6 +425,7 @@ def relay(signature):
                     print("relay: could not measure: %s" % e, flush=True)
             if body and self.command == "POST" and self.path.endswith("/chat/completions"):
                 body = fix_effort(body)
+                wait_for_brain(host)
             hdrs = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "content-length",
                                                                              "transfer-encoding", "keep-alive")}
             try:

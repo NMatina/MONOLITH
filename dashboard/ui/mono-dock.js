@@ -210,7 +210,8 @@
       if (dock.querySelector(".tab")) { const s = document.createElement("span"); s.className = "dk-sep"; dock.appendChild(s); }
       items.forEach(t => { dock.appendChild(t); n++; let kk = t.querySelector(".dk-key"); if (!kk) { kk = document.createElement("span"); kk.className = "dk-key"; t.appendChild(kk); } kk.textContent = n <= 9 ? n : ""; });
     });
-    if (mini) { const s = document.createElement("span"); s.className = "dk-sep"; dock.appendChild(s); dock.appendChild(mini); }
+    // the music player is its own small panel in the bottom-right corner, not part of the dock
+    if (mini && mini.parentNode !== document.body) document.body.appendChild(mini);
     themeVars();
   }
   function magnify(e){

@@ -53,18 +53,23 @@ for u in $USER_UNITS; do
 done
 sleep 4
 # Only MONOLITH/Ornith programs. Downloads, Docker (Open WebUI, Kiwix) and anything else keep running.
-for pat in 'ornith-selfdev' 'ornith-files-agent' 'ornith-doctor' 'ornith-repos' 'hey-ornith' 'hey-monolith' \
-           '/opt/monolith-dashboard/' '/opt/monolith/' 'monolith-dl-web' 'llama-server'; do
-    sudo pkill -f -- "$pat" 2>/dev/null && ok "ended $pat"
+# Each pattern starts with [x]x so it never matches the pkill (or sudo) running it.
+for pat in '[o]rnith-selfdev' '[o]rnith-files-agent' '[o]rnith-doctor' '[o]rnith-repos' '[h]ey-ornith' '[h]ey-monolith' \
+           '[/]opt/monolith-dashboard/' '[/]opt/monolith/' '[m]onolith-dl-web' '[l]lama-server'; do
+    sudo pkill -f -- "$pat" 2>/dev/null && ok "ended ${pat//[][]/}"
 done
 sleep 2
-for pat in '/opt/monolith-dashboard/' '/opt/monolith/' 'ornith-selfdev' 'llama-server'; do
+for pat in '[/]opt/monolith-dashboard/' '[/]opt/monolith/' '[o]rnith-selfdev' '[l]lama-server'; do
     sudo pkill -9 -f -- "$pat" 2>/dev/null || true
 done
+stty sane 2>/dev/null || true
 ok "stopped"
 
 # ---------------------------------------------------------------- 3. remove
 say "Removing the installed pieces"
+# links that start old services at boot, and v1's Ollama tweak (Ollama is gone)
+while IFS= read -r f; do FILES+=("$f"); done < <(find /etc/systemd/system /etc/systemd/user -mindepth 2 -maxdepth 2 \
+    \( -iname '*ornith*' -o -iname 'monolith-*' -o -iname 'zz-monolith-*.conf' \) 2>/dev/null)
 for f in "${FILES[@]}"; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     sudo rm -rf -- "$f" && ok "removed $f"

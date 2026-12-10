@@ -65,7 +65,7 @@ if [ "$LEGACY" = 1 ]; then
         timeout 20 systemctl --user disable --now --no-block "$u" >/dev/null 2>&1 && ok "stopping $u (user)" || true
     done
     sleep 3
-    sudo pkill -f 'ornith-selfdev|ornith-files-agent|ornith-doctor|hey-ornith|/opt/monolith-dashboard/|monolith-repos|llama-server' 2>/dev/null || true
+    sudo pkill -f '[o]rnith-selfdev|[o]rnith-files-agent|[o]rnith-doctor|[h]ey-ornith|[/]opt/monolith-dashboard/|[m]onolith-repos|[l]lama-server' 2>/dev/null || true
     ok "old services stopped"
     sudo rm -f /etc/systemd/system/ornith-*.service /etc/systemd/system/ornith-*.timer /etc/systemd/system/monolith-dl-web.service
     rm -f "$HOME/.config/systemd/user/hey-ornith.service" "$HOME/.config/autostart/ornith.desktop"

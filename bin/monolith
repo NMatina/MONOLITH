@@ -12,7 +12,8 @@ case "${1:-open}" in
         for u in $UNITS; do printf '%-22s %s\n' "$u" "$(systemctl is-active "$u")"; done
         printf '%-22s %s\n' "brain model" "$(curl -s -m 3 http://127.0.0.1:18080/v1/models | sed -n 's/.*"id":"\([^"]*\)".*/\1/p' | head -1)"
         systemctl list-timers monolith-selfdev-night.timer --no-pager | sed -n 2p ;;
-    restart) sudo systemctl restart monolith-brain && echo "Restarting the brain. Give it a minute or two to load the model." ;;
+    restart) sudo systemctl restart monolith-brain && echo "Restarting the brain. Give it a minute or two to load the model."
+             if systemctl is-active -q monolith-harness; then sudo systemctl restart monolith-harness; fi ;;
     stop)    sudo systemctl stop monolith-brain ;;
     start)   sudo systemctl start monolith-brain ;;
     logs)    journalctl -u "monolith-${2:-brain}" -f ;;

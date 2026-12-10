@@ -102,8 +102,29 @@ def brain():
     url = (CFG.get("MONOLITH_BRAIN_URL") or "http://127.0.0.1:%s" % (env.get("MONOLITH_PORT") or "18080")).rstrip("/")
     if url.endswith("/v1"):
         url = url[:-3]
-    ctx = env.get("MONOLITH_CTX") or "16384"
-    return url, env.get("MONOLITH_ALIAS") or "qwen4", int(ctx) if ctx.isdigit() else 16384
+    ctx = env.get("MONOLITH_CTX") or "auto"
+    if not ctx.isdigit():  # auto: ask the brain what it actually got
+        ctx = str(brain_ctx(url) or read_json(os.path.join(STATE_DIR, "ctx.json"), {}).get("n_ctx") or 16384)
+    return url, env.get("MONOLITH_ALIAS") or "qwen4", int(ctx)
+
+
+def brain_ctx(url, wait=0):
+    """The context size the running brain really has (llama-server /props), waiting up to `wait` seconds."""
+    import urllib.request
+    end = time.time() + wait
+    while True:
+        try:
+            with urllib.request.urlopen(url.rstrip("/") + "/props", timeout=3) as r:
+                p = json.load(r)
+            n = (p.get("default_generation_settings") or {}).get("n_ctx") or p.get("n_ctx")
+            if n:
+                write_atomic(os.path.join(STATE_DIR, "ctx.json"), json.dumps({"n_ctx": int(n)}) + "\n")
+                return int(n)
+        except Exception:
+            pass
+        if time.time() >= end:
+            return None
+        time.sleep(3)
 
 
 def dsh_env():
@@ -525,6 +546,10 @@ def run():
         return 0
     if profile_pkg() is None:
         setup()
+    env = read_env(os.path.join(HOME, ".config", "monolith", "monolith.env"))
+    if not (env.get("MONOLITH_CTX") or "auto").isdigit():  # auto context: wait for the brain to say how much it got
+        base = (CFG.get("MONOLITH_BRAIN_URL") or "http://127.0.0.1:%s" % (env.get("MONOLITH_PORT") or "18080")).rstrip("/")
+        brain_ctx(base[:-3] if base.endswith("/v1") else base, wait=300)
     applied = apply()
     os.makedirs(STATE_DIR, exist_ok=True)
     try:

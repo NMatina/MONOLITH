@@ -5,6 +5,11 @@
 #   ./install.sh            install or update
 #   ./install.sh --voice    also set up the "Hey MONOLITH" voice assistant
 #   ./install.sh --no-harness   skip the DSH coding harness (Node.js and plugins)
+#   ./install.sh --no-model     don't download a model (bring your own: edit ~/.config/monolith/monolith.env)
+#
+# On a fresh machine it builds the brain engine (llama.cpp, with CUDA when there is an NVIDIA card), picks the
+# biggest Qwen4 that fits your graphics card + RAM, downloads it (resumable: just run it again if it stops),
+# and writes speed settings tuned for this machine.
 #
 # Upgrading from the old "Ornith" setup? This script notices it, backs everything up first,
 # then moves ~/ornith to ~/monolith and swaps the old services for the new ones.
@@ -19,7 +24,9 @@ CFG_DIR="$HOME/.config/monolith"
 CONF=/etc/monolith/monolith.conf
 WANT_VOICE=0
 WANT_HARNESS=1
+WANT_MODEL=1
 for a in "$@"; do
+    [ "$a" = --no-model ] && WANT_MODEL=0
     [ "$a" = --voice ] && WANT_VOICE=1
     [ "$a" = --no-harness ] && WANT_HARNESS=0
 done
@@ -33,6 +40,9 @@ command -v systemctl >/dev/null || { echo "MONOLITH needs a Linux system with sy
 sudo -v
 
 say "MONOLITH $VERSION for $ME"
+NEED=""
+for c in curl git python3 xz:xz-utils; do command -v "${c%%:*}" >/dev/null || NEED="$NEED ${c##*:}"; done
+if [ -n "$NEED" ]; then sudo apt-get update -qq && sudo apt-get install -y -qq $NEED >/dev/null && ok "installed:$NEED"; fi
 timeout 20 systemctl list-units --no-pager >/dev/null 2>&1 || { echo "systemd is not answering (something is stuck). Reboot, then run ./install.sh again."; exit 1; }
 
 # ---------------------------------------------------------------- 1. upgrade from Ornith
@@ -138,6 +148,8 @@ GH_LOGIN=""
 command -v gh >/dev/null && GH_LOGIN=$(gh api user -q .login 2>/dev/null || true)
 # the repo this copy was cloned from (owner/name), the natural home for self-improvement
 SRC_REPO=$(git -C "$ROOT" remote get-url origin 2>/dev/null | sed -nE 's#.*github\.com[:/]([^/]+/[^/.]+)(\.git)?$#\1#p')
+# only if you can push there (your own repo or fork); otherwise self-improvement uses your own fork
+if [ -n "$SRC_REPO" ] && [ "$(gh api "repos/$SRC_REPO" -q .permissions.push 2>/dev/null)" != true ]; then SRC_REPO=""; fi
 if [ ! -f "$CONF" ]; then
     sudo mkdir -p /etc/monolith
     sed -e "s#^MONO_USER=.*#MONO_USER=$ME#" -e "s#^MONO_HOME=.*#MONO_HOME=$HOME#" -e "s#^MONO_DATA=.*#MONO_DATA=$DATA#" \
@@ -155,7 +167,75 @@ sudo chmod 644 "$CONF"
 . "$CONF"
 
 mkdir -p "$CFG_DIR/models"
+
+# ---------------------------------------------------------------- 2b. the brain: engine, model, settings
+say "Brain"
+SETUP="$ROOT/tools/monolith-setup-brain"
+ENGINE="$HOME/engines/llama.cpp/build/bin/llama-server"
+if [ -f "$CFG_DIR/monolith.env" ]; then
+    E=$( (set +u; . "$CFG_DIR/monolith.env" >/dev/null 2>&1; echo "${MONOLITH_ENGINE:-}") ); [ -n "$E" ] && ENGINE="$E"
+fi
+if [ -x "$ENGINE" ]; then
+    ok "engine: $ENGINE"
+else
+    say "Building the brain engine (llama.cpp). About 10 to 20 minutes, once."
+    sudo apt-get update -qq
+    sudo apt-get install -y -qq build-essential cmake git libcurl4-openssl-dev >/dev/null
+    CUDA=OFF; ARCHS=""
+    if command -v nvidia-smi >/dev/null && nvidia-smi >/dev/null 2>&1; then
+        command -v nvcc >/dev/null || [ -x /usr/local/cuda/bin/nvcc ] || sudo apt-get install -y -qq nvidia-cuda-toolkit >/dev/null
+        [ -x /usr/local/cuda/bin/nvcc ] && export PATH="/usr/local/cuda/bin:$PATH"
+        ARCHS=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | tr -d '.' | sort -u | paste -sd';')
+        CUDA=ON
+        ok "NVIDIA card(s) found, building for compute $ARCHS"
+    else
+        warn "no NVIDIA driver answering (nvidia-smi). Building for CPU only; it works, slowly."
+        warn "to use an NVIDIA card: sudo ubuntu-drivers install, reboot, then run ./install.sh again"
+    fi
+    TAG=$(git ls-remote --tags --refs https://github.com/ggml-org/llama.cpp.git 'b*' 2>/dev/null | sed 's#.*refs/tags/##' | grep -E '^b[0-9]+$' | sort -V | tail -1)
+    mkdir -p "$HOME/engines"
+    if [ -d "$HOME/engines/llama.cpp/.git" ]; then
+        git -C "$HOME/engines/llama.cpp" fetch -q --depth 1 origin tag "$TAG" && git -C "$HOME/engines/llama.cpp" checkout -q "$TAG"
+    else
+        git clone -q --depth 1 --branch "$TAG" https://github.com/ggml-org/llama.cpp.git "$HOME/engines/llama.cpp"
+    fi
+    (cd "$HOME/engines/llama.cpp" && cmake -B build -DGGML_CUDA=$CUDA ${ARCHS:+-DCMAKE_CUDA_ARCHITECTURES="$ARCHS"} -DCMAKE_BUILD_TYPE=Release >/dev/null \
+        && cmake --build build -j "$(nproc)" --target llama-server llama-bench 2>&1 | grep -E "error|warning: .*deprecated" | tail -5 || true)
+    [ -x "$ENGINE" ] && ok "llama.cpp $TAG built" || { warn "llama.cpp did not build. Send the output above to whoever helps you."; exit 1; }
+fi
+
+MODEL_OK=0
+if [ -f "$CFG_DIR/monolith.env" ]; then
+    M=$( (set +u; . "$CFG_DIR/monolith.env" >/dev/null 2>&1; echo "${MONOLITH_MODEL:-}") )
+    if [ -e "$M" ]; then MODEL_OK=1; ok "model: $M"; fi
+fi
+if [ "$MODEL_OK" = 0 ] && [ "$WANT_MODEL" = 1 ]; then
+    PLAN=$(python3 "$SETUP" plan "$HOME") || PLAN='{}'
+    PICK=$(echo "$PLAN" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("pick") or "")')
+    if [ -z "$PICK" ]; then
+        warn "this machine is too small for Qwen4 (or Hugging Face did not answer). Put a .gguf model path in $CFG_DIR/monolith.env"
+    else
+        GB=$(echo "$PLAN" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["sizes"][d["pick"]])')
+        FITS=$(echo "$PLAN" | python3 -c 'import json,sys;print(json.load(sys.stdin)["fits_disk"])')
+        [ "$FITS" = True ] || { warn "not enough free disk for Qwen4 $PICK ($GB GB). Free some space and run ./install.sh again."; exit 1; }
+        say "Downloading Qwen4-35B-A3B $PICK ($GB GB) to ~/models. If it stops, run ./install.sh again: it picks up where it left off."
+        python3 "$SETUP" download "$PICK" "$HOME/models/qwen4-35b-a3b" || { warn "download stopped. Run ./install.sh again to resume."; exit 1; }
+        mkdir -p "$CFG_DIR"
+        [ -f "$CFG_DIR/monolith.env" ] && cp "$CFG_DIR/monolith.env" "$CFG_DIR/monolith.env.before-model"
+        python3 "$SETUP" env "$HOME/models/qwen4-35b-a3b/$PICK" "$ENGINE" > "$CFG_DIR/monolith.env"
+        ok "settings tuned for this machine: $CFG_DIR/monolith.env"
+        MODEL_OK=1
+    fi
+fi
 [ -f "$CFG_DIR/monolith.env" ] || { cp "$ROOT/config/monolith.env.example" "$CFG_DIR/monolith.env"; ok "created $CFG_DIR/monolith.env"; }
+# vision file for the model you already have (lets the brain read images; small download)
+M=$( (set +u; . "$CFG_DIR/monolith.env" >/dev/null 2>&1; echo "${MONOLITH_MODEL:-}") )
+if [ -n "$M" ] && [ -e "$M" ] && [ "$WANT_MODEL" = 1 ]; then
+    MD=$M; [ -d "$MD" ] || MD=$(dirname "$MD")
+    if ! ls "$MD"/mmproj*.gguf "$(dirname "$MD")"/mmproj*.gguf >/dev/null 2>&1 && case "$M" in *[Qq]wen4*) true ;; *) false ;; esac; then
+        python3 "$SETUP" vision "$(dirname "$MD")" && ok "vision file added (the brain can read images)"
+    fi
+fi
 for p in "$ROOT"/config/models/*.env; do
     [ -f "$p" ] || continue
     [ -f "$CFG_DIR/models/$(basename "$p")" ] || cp "$p" "$CFG_DIR/models/"
@@ -289,6 +369,14 @@ sudo systemctl daemon-reload
 for u in monolith-brain monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor; do
     sudo systemctl enable "$u" >/dev/null 2>&1; sudo systemctl restart "$u" && ok "$u running" || warn "$u did not start: journalctl -u $u -n 30"
 done
+# chat app: Open WebUI if you have it, otherwise DeepSeek Harness (asked only once; switch any time in the Harness tab)
+if [ -x "$PREFIX/node/bin/dsh" ] && ! python3 -c 'import json,sys; sys.exit(0 if "chat" in json.load(open(sys.argv[1])) else 1)' "$DATA/state/harness/state.json" 2>/dev/null; then
+    if command -v docker >/dev/null && sudo docker ps -a --format '{{.Image}}' 2>/dev/null | grep -q open-webui; then
+        "$PREFIX/harness/monolith-harness" chat openwebui >/dev/null && ok "chat app: Open WebUI (switch in the Harness tab)"
+    else
+        "$PREFIX/harness/monolith-harness" chat dsh >/dev/null && ok "chat app: DeepSeek Harness (switch in the Harness tab)"
+    fi
+fi
 if [ -x "$PREFIX/node/bin/dsh" ] && [ "$(python3 -c 'import json,sys
 try: print(json.load(open(sys.argv[1])).get("enabled", True))
 except Exception: print(True)' "$DATA/state/harness/state.json")" = True ]; then

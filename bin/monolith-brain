@@ -51,12 +51,17 @@ if [ -n "$MMPROJ" ] && [ "$MMPROJ" != off ] && [ -f "$MMPROJ" ]; then
     echo "monolith-brain: vision on ($MMPROJ)"
 fi
 
+# Context: a number, or "auto" (the default for new installs): llama.cpp measures the free memory at every
+# start and takes the biggest context that fits, up to the model's own maximum (never below 16K).
+CTXARGS="-c $MONOLITH_CTX"
+case "${MONOLITH_CTX:-auto}" in auto|AUTO|"") CTXARGS="--fit on --fit-ctx ${MONOLITH_CTX_MIN:-16384}"; echo "monolith-brain: context auto (fits the free memory)";; esac
+
 # Extra args are intentionally unquoted so they split into separate flags.
 # shellcheck disable=SC2086
 exec "$MONOLITH_ENGINE" \
     -m "$MONOLITH_MODEL" \
     --alias "$MONOLITH_ALIAS" \
-    -c "$MONOLITH_CTX" \
+    $CTXARGS \
     -t "$MONOLITH_THREADS" \
     --jinja \
     --host 127.0.0.1 \

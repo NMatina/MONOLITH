@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.8 (2026-12-10)
+
+- **One-command install on a fresh machine.** `./install.sh` now builds the brain engine (latest llama.cpp release, CUDA for your cards or CPU only), picks the biggest Qwen4-35B-A3B that fits your graphics memory plus RAM (Q8 62 GB down to Q2 28 GB), downloads it with its vision file (resumable), and writes speed settings tuned for the machine. Installs curl/git/python3 when missing. The chat app defaults to DeepSeek Harness unless Open WebUI is already there.
+- **Context autotune.** `MONOLITH_CTX=auto` (new installs): at every start llama.cpp measures free memory and takes the biggest context that fits (never below 16K). DSH and the dashboard read the real number from the brain. `monolith restart` restarts DSH too.
+- Self-improvement only targets a GitHub repo you can push to.
+
 ## 2.7 (2026-12-10)
 
 - **Vision.** The brain loads the model's vision file (mmproj, next to the model or one folder up) by itself, so it can read images. On cards under 12 GB the vision part runs on the CPU. Until the file is there, images sent through DSH are swapped for a short note instead of failing the turn.

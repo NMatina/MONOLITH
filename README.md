@@ -38,26 +38,40 @@ Every service listens on `127.0.0.1` only, with one exception you control: the D
 
 ## Requirements
 
-- Ubuntu 24.04 or similar, with systemd
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) built with `llama-server` (CUDA build recommended)
-- A GGUF model in `~/models`
-- [GitHub CLI](https://cli.github.com/) (`gh`), signed in, if you want self-improvement (it works through pull requests on your copy of this repo)
-- Optional: Docker for Open WebUI (chat) and Kiwix (offline library)
+- Ubuntu 24.04 (or similar, with systemd)
+- An NVIDIA card is strongly recommended (works from 6 GB with 32 GB+ RAM; best with the whole model in VRAM). Without one it runs on the CPU, slowly.
+- Disk space for the model: 28 to 63 GB, depending on what fits your machine
+- Optional: [GitHub CLI](https://cli.github.com/) (`gh`), signed in, for self-improvement (it works through pull requests on your own copy)
+- Optional: Docker, for Open WebUI (a second chat app) and Kiwix (offline library)
+
+Everything else (the brain engine, the model, Node.js, the coding harness and its plugins) the installer gets for you.
 
 ## Install
 
 ```sh
-gh repo fork <this repo> --clone    # self-improvement works on your own copy
-cd monolith
+git clone https://github.com/NMatina/MONOLITH.git ~/monolith-src
+cd ~/monolith-src
 ./install.sh
 ```
 
-The installer asks for your password once. It is safe to run again after an update. Then:
+Want self-improvement? Fork it instead: `gh repo fork NMatina/MONOLITH --clone`, then `./install.sh` in that folder.
+
+What the installer does on a fresh machine:
+
+1. **Builds the brain engine**: [llama.cpp](https://github.com/ggml-org/llama.cpp), for your NVIDIA card (or CPU only). About 10 to 20 minutes, once.
+2. **Picks the model that fits**: the biggest Qwen4-35B-A3B your graphics card plus RAM can hold, from Q8 (62 GB) down to Q2 (28 GB), and downloads it with its vision file. If the download stops, run `./install.sh` again and it resumes.
+3. **Tunes the speed settings** for your machine: everything on the GPU when it fits (with a 128K context), otherwise core layers on the GPU and the experts in RAM.
+4. **Installs the dashboard, the coding harness (DSH + 12 plugins), the agent tools, nightly self-improvement and nightly updates**, all as services that start at boot.
+5. Sets up **http://monolith** in your browser.
+
+It asks for your password once. Safe to run again any time. Then:
 
 - type `monolith` in a terminal, or open `monolith/` in your browser
-- open the coding harness: the **Harness** tab, or `monolith harness`
-- add the agent tools to Open WebUI: **Admin > Settings > Tools**, URL `http://127.0.0.1:8832`, key from `monolith agent-token`
+- the 🤖 MONOLITH tab is your chat; pick DeepSeek Harness or Open WebUI in the **Harness** tab
+- updates: click the version badge (MONOLITH also updates itself every night)
 - to let it improve itself at night: **Settings > MONOLITH > Improve every night**
+
+Already have llama.cpp or a model? Put their paths in `~/.config/monolith/monolith.env` before installing, or use `./install.sh --no-model`.
 
 ## Models
 

@@ -1,0 +1,171 @@
+#!/usr/bin/python3 -I
+"""Set up MONOLITH's brain on a fresh machine: look at the hardware, pick the model size that fits,
+download it (resumable), and write speed settings tuned for this machine. install.sh calls it.
+
+  monolith-setup-brain plan                     what this machine has, and which model size fits (JSON)
+  monolith-setup-brain download QUANT DEST      download that model size + its vision file into DEST (resumes)
+  monolith-setup-brain vision DEST              download only the vision file (lets the brain read images)
+  monolith-setup-brain env MODEL_DIR ENGINE     print a monolith.env tuned for this machine and model
+"""
+import json, os, shutil, subprocess, sys, time, urllib.request
+
+REPO = os.environ.get("MONOLITH_MODEL_REPO", "unsloth/Qwen4-35B-A3B-GGUF")
+ALIAS = os.environ.get("MONOLITH_MODEL_ALIAS", "qwen4")
+# best first; each is a folder of .gguf parts in the repo
+QUANTS = ["UD-Q8_K_XL", "UD-Q6_K_XL", "UD-Q5_K_XL", "UD-Q4_K_XL", "UD-Q3_K_XL", "UD-Q2_K_XL"]
+VISION = "mmproj-F16.gguf"
+API = "https://huggingface.co/api/models/%s/tree/main/%s"
+FILE = "https://huggingface.co/%s/resolve/main/%s"
+
+
+def hardware():
+    if os.environ.get("MONOLITH_FAKE_HW"):  # tests
+        return json.loads(os.environ["MONOLITH_FAKE_HW"])
+    gpus = []
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=20).stdout
+        for line in out.strip().splitlines():
+            name, mem, cap = [x.strip() for x in line.split(",")]
+            gpus.append({"name": name, "vram_gb": round(int(mem) / 1024, 1), "cap": cap})
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    ram = 0
+    for line in open("/proc/meminfo"):
+        if line.startswith("MemTotal:"):
+            ram = round(int(line.split()[1]) / 1024 / 1024, 1)
+    cores = 0
+    try:
+        out = subprocess.run(["lscpu", "-p=CORE"], capture_output=True, text=True, timeout=10).stdout
+        cores = len({l for l in out.splitlines() if l and not l.startswith("#")})
+    except OSError:
+        pass
+    return {"gpus": gpus, "vram_gb": round(sum(g["vram_gb"] for g in gpus), 1), "ram_gb": ram, "cores": cores or os.cpu_count()}
+
+
+def sizes():
+    out = {}
+    for q in QUANTS:
+        try:
+            with urllib.request.urlopen(API % (REPO, q), timeout=30) as r:
+                files = [f for f in json.load(r) if f.get("type") == "file" and f["path"].endswith(".gguf")]
+            out[q] = {"gb": round(sum(f["size"] for f in files) / 1e9, 1), "files": [f["path"] for f in files],
+                      "bytes": {f["path"]: f["size"] for f in files}}
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def plan(dest=None):
+    hw = hardware()
+    sz = sizes()
+    if not sz:
+        return {"hw": hw, "error": "could not reach Hugging Face to look up the model sizes"}
+    vram, ram = hw["vram_gb"], hw["ram_gb"]
+    # fully on the graphics cards when it fits with room for context; otherwise experts in system RAM
+    gpu_fit = [q for q in QUANTS if q in sz and sz[q]["gb"] + 8 <= vram]
+    mixed_fit = [q for q in QUANTS if q in sz and sz[q]["gb"] + 6 <= vram + ram * 0.85 - 6]
+    pick = (gpu_fit or mixed_fit or [None])[0]
+    free = shutil.disk_usage(dest or os.path.expanduser("~")).free / 1e9
+    return {"hw": hw, "repo": REPO, "pick": pick, "all_on_gpu": bool(gpu_fit), "sizes": {q: sz[q]["gb"] for q in sz},
+            "disk_free_gb": round(free, 1), "fits_disk": bool(pick) and sz[pick]["gb"] + 2 < free}
+
+
+def fetch(url, path, size):
+    """Resumable download with a progress line."""
+    have = os.path.getsize(path) if os.path.exists(path) else 0
+    if size and have == size:
+        print("  ok   %s (already here)" % os.path.basename(path))
+        return
+    req = urllib.request.Request(url, headers={"User-Agent": "monolith", **({"Range": "bytes=%d-" % have} if have else {})})
+    with urllib.request.urlopen(req, timeout=60) as r, open(path, "ab" if have and r.status == 206 else "wb") as f:
+        if r.status != 206:
+            have = 0
+        t0, done, last = time.time(), have, 0
+        while True:
+            chunk = r.read(4 << 20)
+            if not chunk:
+                break
+            f.write(chunk)
+            done += len(chunk)
+            if time.time() - last > 2:
+                last = time.time()
+                rate = (done - have) / max(1, last - t0) / 1e6
+                pct = 100 * done / size if size else 0
+                sys.stdout.write("\r  ⬇    %s  %5.1f%%  %.1f / %.1f GB  %.0f MB/s   " % (os.path.basename(path), pct, done / 1e9, size / 1e9, rate))
+                sys.stdout.flush()
+    print("\r  ok   %s                                                    " % os.path.basename(path))
+    if size and os.path.getsize(path) != size:
+        sys.exit("download of %s is incomplete; run the installer again to resume" % path)
+
+
+def download(quant, dest):
+    sz = sizes()
+    if quant not in sz:
+        sys.exit("unknown model size %s" % quant)
+    os.makedirs(os.path.join(dest, quant), exist_ok=True)
+    for rel in sz[quant]["files"]:
+        fetch(FILE % (REPO, rel), os.path.join(dest, rel), sz[quant]["bytes"][rel])
+    vision(dest)
+
+
+def vision(dest):
+    os.makedirs(dest, exist_ok=True)
+    try:  # vision file (lets the brain read images)
+        with urllib.request.urlopen(API % (REPO, ""), timeout=30) as r:
+            top = {f["path"]: f.get("size", 0) for f in json.load(r)}
+        if VISION in top:
+            fetch(FILE % (REPO, VISION), os.path.join(dest, VISION), top[VISION])
+    except (OSError, ValueError):
+        print("  !!   could not get the vision file now (the brain works without it)")
+
+
+def env(model_dir, engine):
+    hw = hardware()
+    gb = 0
+    for root, _, files in os.walk(model_dir):
+        gb += sum(os.path.getsize(os.path.join(root, f)) for f in files if f.endswith(".gguf") and not f.startswith("mmproj")) / 1e9
+    vram = hw["vram_gb"]
+    threads = max(4, min(16, hw["cores"] or 8))
+    common = "-ctk q8_0 -ctv q8_0 --spec-type draft-mtp --spec-draft-n-max 2 --cache-reuse 256"
+    if gb and gb + 8 <= vram:          # everything on the graphics cards
+        ctx = 131072 if vram - gb >= 14 else 65536
+        extra, note = "-ngl 99 %s -b 4096 -ub 2048" % common, "the whole model fits on the graphics card(s)"
+        offload = ""
+    else:                               # core layers on the GPU, experts in system RAM
+        ctx = 16384 if vram < 10 else 32768
+        extra, note = "-ngl 99 --n-cpu-moe 99 %s -b 4096 -ub 1024" % common, "core layers on the GPU, experts in system RAM"
+        offload = "\n# Read big prompts on the GPU even though the experts live in RAM (the biggest speedup on small GPUs)\nexport GGML_OP_OFFLOAD_MIN_BATCH=384\n"
+    if not hw["gpus"]:
+        extra, note, offload, ctx = "%s -b 2048 -ub 512" % common.replace("--spec-type draft-mtp --spec-draft-n-max 2 ", ""), "no NVIDIA card found: CPU only", "", 8192
+    return f'''# MONOLITH brain settings, written by install.sh for this machine:
+#   {", ".join(g["name"] for g in hw["gpus"]) or "no NVIDIA GPU"} ({vram} GB VRAM), {hw["ram_gb"]} GB RAM
+#   model {gb:.1f} GB: {note}
+# MONOLITH_CTX=auto measures free memory at every start (expect about {ctx // 1024}K or more here); set a number to fix it.
+# Edit this file, then run: monolith restart
+
+MONOLITH_ENGINE="{engine}"
+MONOLITH_MODEL="{model_dir}"
+MONOLITH_ALIAS="{ALIAS}"
+MONOLITH_PORT=18080
+MONOLITH_CTX=auto
+MONOLITH_THREADS={threads}
+MONOLITH_EXTRA_ARGS="{extra}"
+{offload}'''
+
+
+def main(a):
+    if a[:1] == ["plan"]:
+        print(json.dumps(plan(a[1] if len(a) > 1 else None), indent=1))
+    elif a[:1] == ["download"] and len(a) == 3:
+        download(a[1], a[2])
+    elif a[:1] == ["vision"] and len(a) == 2:
+        vision(a[1])
+    elif a[:1] == ["env"] and len(a) == 3:
+        sys.stdout.write(env(a[1], a[2]))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

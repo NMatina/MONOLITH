@@ -54,7 +54,7 @@ check() {
     COMMITS=$(G log --format='%h%x09%ad%x09%s' --date=short "HEAD..origin/$BRANCH" | head -40 | python3 -I -c '
 import json, sys
 print(json.dumps([dict(zip(("id", "date", "title"), l.rstrip("\n").split("\t", 2))) for l in sys.stdin if l.strip()]))')
-    NEEDS=$(G diff --name-only "HEAD..origin/$BRANCH" -- install.sh config/ caddy/ | head -1)
+    NEEDS=$(G diff --name-only "HEAD..origin/$BRANCH" -- INSTALL_REV config/ caddy/ | head -1)
     EXTRA=$(python3 -I -c 'import json,sys; print(json.dumps({"current": sys.argv[1][:7], "latest": sys.argv[2][:7], "behind": int(sys.argv[3]),
         "live_version": sys.argv[4], "new_version": sys.argv[5], "commits": json.loads(sys.argv[6]), "needs_install": bool(sys.argv[7]),
         "checked": __import__("time").time()}))' "$CUR" "$NEW" "$BEHIND" "$LIVE_VER" "$NEW_VER" "$COMMITS" "$NEEDS")
@@ -231,7 +231,7 @@ apply() {
     status updating "Updating MONOLITH…"
     log "updating from $(G log --oneline -1)"
     G merge -q --ff-only "origin/$BRANCH" >>"$LOG" 2>&1 || fail "could not fast-forward $SRC to the new version"
-    NEEDS=$(G diff --name-only "$OLD..HEAD" -- install.sh config/ caddy/ | head -1)
+    NEEDS=$(G diff --name-only "$OLD..HEAD" -- INSTALL_REV config/ caddy/ | head -1)
     deploy
     if health; then
         rm -rf "$PREFIX"/*.old "$PREFIX/VERSION.old"

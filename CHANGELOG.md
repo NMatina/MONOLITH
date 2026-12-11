@@ -1,5 +1,10 @@
 # Changelog
 
+## 5.0 (2026-12-11)
+
+- Brings in the swarm's roles folder (4.9 needed the new updater to copy it).
+- No more "run ./install.sh" note after ordinary installer changes: updates already do those steps. The note now appears only when `INSTALL_REV` is bumped.
+
 ## 4.9 (2026-12-11)
 
 **The swarm, after Gemini Neon.**

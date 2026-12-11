@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.0 (2026-12-10)
+
+- **MONOLITH memory, one door for every harness and every model.** The memory database (the Supabase "brain") used to be reachable only through Open WebUI's monolith_brain tool, so switching the chat app to DSH (which stops Open WebUI) disconnected it and nothing else could use it. Now:
+  - `monolith-memory.service` on 127.0.0.1:8834 holds its own copy of the key (`~/.config/monolith/memory.json`, copied once from Open WebUI's database file, even with Open WebUI off): `/search`, `/boot`, `/recent`, `POST /remember`, `POST /forget`.
+  - **The monolith-memory skill** (`SKILL.md`) is installed for DSH (`~/.dsh/skills`), Hermes (`~/.hermes/skills`), the shared agent folder (`~/.agents/skills`) and Claude Code if present: when to read memory, when to write, what never to save.
+  - `monolith-memory mcp` serves the same tools over MCP for harnesses that speak it.
+  - The MONOLITH agent gets `memory_search` and `memory_remember`.
+  - The Neural Net tab reads the key from the same place, so it works whatever the chat app is.
+  - Command line: `monolith memory search ...`, `monolith memory remember "..."`.
+
 ## 3.9 (2026-12-10)
 
 - Jobs started from the Terminal tab (a `nohup hf download ...`) keep running when MONOLITH updates; before, restarting the terminal service stopped them.

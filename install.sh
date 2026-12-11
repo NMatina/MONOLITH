@@ -261,7 +261,7 @@ grep -q '^MONOLITH_UPDATE_AT=' "$CONF" || echo "MONOLITH_UPDATE_AT=06:47" | sudo
 # ---------------------------------------------------------------- 3. code
 say "Installing the code into $PREFIX"
 sudo mkdir -p "$PREFIX"
-for d in bin dashboard selfdev agent tools voice harness; do
+for d in bin dashboard selfdev agent tools voice harness skills; do
     sudo rm -rf "${PREFIX:?}/$d.new"
     sudo cp -r "$ROOT/$d" "$PREFIX/$d.new"
     sudo find "$PREFIX/$d.new" -name __pycache__ -prune -exec rm -rf {} +
@@ -427,6 +427,9 @@ else
 fi
 
 sudo "$PREFIX/tools/monolith-term-setup" >/dev/null 2>&1 && ok "terminal in the dashboard (Terminal tab)" || warn "no terminal tab (ttyd did not install)"
+sudo ln -sf "$PREFIX/tools/monolith-memory" /usr/local/bin/monolith-memory
+sudo MONO_USER="$ME" MONO_HOME="$HOME" "$PREFIX/tools/monolith-memory" setup >/dev/null 2>&1 && ok "memory for every harness on 127.0.0.1:8834 (skill: monolith-memory)" \
+    || warn "memory service did not start (later: sudo monolith-memory setup)"
 
 # ---------------------------------------------------------------- 7b. add-ons
 if [ "${WANT_ADDONS:-1}" = 1 ]; then

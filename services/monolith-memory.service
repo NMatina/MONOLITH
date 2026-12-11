@@ -1,0 +1,13 @@
+[Unit]
+Description=MONOLITH memory (one door to the memory database for every harness, 127.0.0.1:8834)
+After=network-online.target docker.service
+
+[Service]
+User=@USER@
+Environment=HOME=@HOME@
+ExecStart=/usr/bin/python3 -I @PREFIX@/tools/monolith-memory serve
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

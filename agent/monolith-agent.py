@@ -151,6 +151,29 @@ def web_search(query, max_results=8):
     return "\n".join(rows) or "no results (the search page may have changed, or the network is down)"
 
 
+MEMORY = os.environ.get("MONOLITH_MEMORY_URL", "http://127.0.0.1:8834")
+
+
+def memory_search(query):
+    """Search the user's long-term memory (facts and rules). Use before answering anything about the user or their world."""
+    try:
+        _, _, page = _get(MEMORY + "/search?q=" + urllib.parse.quote(str(query or "")), timeout=30)
+        return page[:12000]
+    except Exception as e:
+        return "memory is not reachable (%s): run  sudo monolith-memory setup" % e
+
+
+def memory_remember(fact, about="", importance=3):
+    """Save one durable fact the user stated (a decision, a preference, a correction) to long-term memory."""
+    body = json.dumps({"fact": fact, "about": about or None, "importance": importance or 3, "source": "agent"}).encode()
+    try:
+        req = urllib.request.Request(MEMORY + "/remember", data=body, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.read().decode()[:2000]
+    except Exception as e:
+        return "could not save (%s)" % e
+
+
 def fetch_url(url, max_chars=12000):
     """Open a web page and return its readable text (and the links on it)."""
     u = str(url or "").strip()
@@ -246,6 +269,8 @@ def check_approval(id):
 
 
 TOOLS = {
+    "memory_search": (memory_search, {"query": "string"}, ["query"]),
+    "memory_remember": (memory_remember, {"fact": "string", "about": "string", "importance": "integer"}, ["fact"]),
     "web_search": (web_search, {"query": "string", "max_results": "integer"}, ["query"]),
     "fetch_url": (fetch_url, {"url": "string", "max_chars": "integer"}, ["url"]),
     "run_command": (run_command, {"command": "string", "timeout": "integer", "cwd": "string"}, ["command"]),

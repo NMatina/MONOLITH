@@ -4,11 +4,11 @@ set -euo pipefail
 [ "$(id -u)" -ne 0 ] || { echo "Run as your normal user, not with sudo."; exit 1; }
 read -r -p "Remove MONOLITH's services and /opt/monolith? Your data stays. [y/N] " a
 [ "$a" = y ] || [ "$a" = Y ] || exit 0
-for u in monolith-selfdev-night.timer monolith-repos.timer monolith-update.timer monolith-term monolith-hermes monolith-harness monolith-brain monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor; do
+for u in monolith-selfdev-night.timer monolith-repos.timer monolith-update.timer monolith-memory monolith-term monolith-hermes monolith-harness monolith-brain monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor; do
     sudo systemctl disable --now "$u" 2>/dev/null || true
 done
 systemctl --user disable --now hey-monolith monolith-bootcheck 2>/dev/null || true
-sudo rm -f /etc/systemd/system/monolith-*.service /etc/systemd/system/monolith-*.timer /etc/sudoers.d/monolith /usr/local/sbin/monolith-deploy /usr/local/sbin/monolith-update /usr/local/sbin/monolith-addons
+sudo rm -f /etc/systemd/system/monolith-*.service /etc/systemd/system/monolith-*.timer /etc/sudoers.d/monolith /usr/local/sbin/monolith-deploy /usr/local/sbin/monolith-update /usr/local/sbin/monolith-addons /usr/local/bin/monolith-memory
 command -v docker >/dev/null && sudo docker rm -f monolith-searxng >/dev/null 2>&1 || true
 rm -f "$HOME/.config/systemd/user/hey-monolith.service" "$HOME/.config/systemd/user/monolith-bootcheck.service" "$HOME/bin/monolith" "$HOME/bin/monolith-brain"
 for t in downloads kiwix-get kiwix-progress kiwix-promote kiwix-resume kiwix-status monolith-backup-status; do

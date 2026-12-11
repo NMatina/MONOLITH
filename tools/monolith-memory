@@ -1,0 +1,351 @@
+#!/usr/bin/python3 -I
+"""MONOLITH memory: one door to your memory database (the Supabase "brain") for every harness and every model.
+
+  monolith-memory search WORDS            find memories (facts and rules) that mention these words
+  monolith-memory remember "FACT" [--about X] [--category C] [--importance 1-5] [--details TEXT]
+  monolith-memory boot                    the rules every session should start with
+  monolith-memory recent [N]              the newest facts
+  monolith-memory forget ID               mark a fact as deleted (kept in the database, hidden)
+  monolith-memory serve                   the memory service on 127.0.0.1:8834 (runs as monolith-memory.service)
+  monolith-memory mcp                     the same tools over MCP (stdio), for harnesses that speak MCP
+  monolith-memory setup                   (root) find the key, install the skill everywhere, start the service
+  monolith-memory status                  is the key there, does the database answer (never prints the key)
+
+The key lives in ~/.config/monolith/memory.json (only you can read it). The first time, `setup` copies it from
+Open WebUI's monolith_brain tool, straight from Open WebUI's database file, so it works even when Open WebUI is off.
+"""
+import json, os, pwd, re, shutil, sqlite3, subprocess, sys, urllib.error, urllib.parse, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CONF_FILE = os.environ.get("MONOLITH_CONF", "/etc/monolith/monolith.conf")
+
+
+def conf():
+    out = {}
+    try:
+        for line in open(CONF_FILE, encoding="utf-8"):
+            m = re.match(r'\s*([A-Z_][A-Z0-9_]*)=(.*)$', line)
+            if m:
+                out[m.group(1)] = m.group(2).strip().strip('"')
+    except OSError:
+        pass
+    return out
+
+
+def owner():
+    """The MONOLITH user: ourselves, unless we run as root (then the configured user)."""
+    if os.geteuid() != 0:
+        return pwd.getpwuid(os.getuid()).pw_name
+    return os.environ.get("MONO_USER") or conf().get("MONO_USER") or os.environ.get("SUDO_USER") or "root"
+
+
+USER = owner()
+UHOME = os.environ.get("MONO_HOME") or pwd.getpwnam(USER).pw_dir
+KEYFILE = os.path.join(UHOME, ".config", "monolith", "memory.json")
+PORT = int(os.environ.get("MONOLITH_MEMORY_PORT", "8834"))
+HERE = os.path.dirname(os.path.realpath(__file__))
+SKILL_SRC = os.path.join(os.path.dirname(HERE), "skills", "monolith-memory", "SKILL.md")
+SKILL_DIRS = [".agents/skills", ".dsh/skills", ".hermes/skills", ".claude/skills"]
+
+FACT_COLS = "id,fact,details,about,category,importance,confidence,tags,updated_at"
+RULE_COLS = "slug,title,short,kind,weight,tags,status,mandatory_at_boot,updated_at"
+
+
+# ------------------------------------------------------------------ the key
+def creds():
+    try:
+        c = json.load(open(KEYFILE))
+        if c.get("key"):
+            return c.get("url") or "http://localhost:8000", c["key"]
+    except (OSError, ValueError):
+        pass
+    raise SystemExit("no memory key yet: run  sudo monolith-memory setup")
+
+
+def import_key():
+    """Copy the brain address + key from Open WebUI's monolith_brain tool, reading its database file directly."""
+    if not shutil.which("docker"):
+        return None
+    names = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}} {{.Image}}"], capture_output=True, text=True).stdout
+    for line in names.splitlines():
+        name, image = (line.split(" ", 1) + [""])[:2]
+        if "open-webui" not in name + image:
+            continue
+        info = json.loads(subprocess.run(["docker", "inspect", name], capture_output=True, text=True).stdout or "[]")
+        for m in (info[0].get("Mounts") if info else []) or []:
+            if m.get("Destination") == "/app/backend/data" and m.get("Source"):
+                db = os.path.join(m["Source"], "webui.db")
+                if not os.path.exists(db):
+                    continue
+                con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+                row = con.execute("select valves from tool where id='monolith_brain'").fetchone()
+                con.close()
+                v = json.loads(row[0]) if row and row[0] else {}
+                if isinstance(v, str):
+                    v = json.loads(v)
+                if v.get("secret_key"):
+                    return {"url": (v.get("supabase_url") or "http://localhost:8000").rstrip("/"), "key": v["secret_key"]}
+    return None
+
+
+def save_key(c):
+    os.makedirs(os.path.dirname(KEYFILE), exist_ok=True)
+    with open(KEYFILE + ".tmp", "w") as f:
+        json.dump(c, f)
+    os.chmod(KEYFILE + ".tmp", 0o600)
+    os.replace(KEYFILE + ".tmp", KEYFILE)
+    if os.geteuid() == 0:
+        pw = pwd.getpwnam(USER)
+        os.chown(KEYFILE, pw.pw_uid, pw.pw_gid)
+
+
+# ------------------------------------------------------------------ the database (Supabase REST)
+def rest(path, method="GET", body=None, prefer=None):
+    url, key = creds()
+    h = {"apikey": key, "Authorization": "Bearer " + key, "Content-Type": "application/json"}
+    if prefer:
+        h["Prefer"] = prefer
+    req = urllib.request.Request("%s/rest/v1/%s" % (url, path), method=method, headers=h,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        data = r.read()
+    return json.loads(data) if data else None
+
+
+def _like(cols, words):
+    """PostgREST: every word must appear in one of the columns."""
+    out = []
+    for w in words[:6]:
+        w = re.sub(r"[(),*%]", " ", w).strip()
+        if w:
+            out.append("or=(%s)" % ",".join("%s.ilike.*%s*" % (c, urllib.parse.quote(w)) for c in cols))
+    return "&".join(out)
+
+
+def search(q, limit=12):
+    words = [w for w in re.split(r"\s+", q or "") if len(w) > 1] or [q]
+    facts = rest("factoids?select=%s&status=neq.deleted&%s&order=importance.desc.nullslast&limit=%d"
+                 % (FACT_COLS, _like(["fact", "details", "about"], words), limit)) or []
+    rules = rest("doctrine_neural?select=%s&%s&order=weight.desc.nullslast&limit=%d"
+                 % (RULE_COLS, _like(["title", "short", "long"], words), limit)) or []
+    rules = [r for r in rules if (r.get("status") or "active") not in ("superseded", "deprecated", "deleted")]
+    return {"facts": facts, "rules": rules}
+
+
+def boot():
+    return rest("doctrine_neural?select=%s,long&mandatory_at_boot=is.true&order=weight.desc.nullslast&limit=40" % RULE_COLS) or []
+
+
+def recent(n=15):
+    return rest("factoids?select=%s&status=neq.deleted&order=updated_at.desc&limit=%d" % (FACT_COLS, int(n))) or []
+
+
+def remember(fact, details=None, about=None, category=None, importance=3, tags=None, source="monolith"):
+    fact = (fact or "").strip()
+    if not fact:
+        raise ValueError("nothing to remember")
+    row = {"fact": fact[:2000], "status": "active", "importance": max(1, min(5, int(importance or 3)))}
+    for k, v in (("details", details), ("about", about), ("category", category)):
+        if v:
+            row[k] = str(v)[:4000]
+    row["tags"] = list(tags or []) + ["via:" + source]
+    try:
+        out = rest("factoids", "POST", row, prefer="return=representation")
+    except urllib.error.HTTPError as e:
+        if e.code == 400:  # a column this brain does not have: keep only the basics
+            out = rest("factoids", "POST", {"fact": row["fact"], "status": "active"}, prefer="return=representation")
+        else:
+            raise
+    return (out or [{}])[0]
+
+
+def forget(fid):
+    return rest("factoids?id=eq.%s" % urllib.parse.quote(str(fid)), "PATCH", {"status": "deleted"}, prefer="return=representation")
+
+
+# ------------------------------------------------------------------ HTTP service (127.0.0.1 only)
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, obj):
+        b = json.dumps(obj, default=str).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        try:
+            if u.path == "/health":
+                return self.send(200, {"ok": True, "key": os.path.exists(KEYFILE)})
+            if u.path == "/search":
+                return self.send(200, search(q.get("q", [""])[0], int(q.get("limit", ["12"])[0])))
+            if u.path == "/boot":
+                return self.send(200, boot())
+            if u.path == "/recent":
+                return self.send(200, recent(int(q.get("n", ["15"])[0])))
+            return self.send(404, {"error": "try /search?q=, /boot, /recent, POST /remember, POST /forget"})
+        except SystemExit as e:
+            return self.send(503, {"error": str(e)})
+        except Exception as e:
+            return self.send(502, {"error": str(e)})
+
+    def do_POST(self):
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            if self.path == "/remember":
+                return self.send(200, remember(body.get("fact"), body.get("details"), body.get("about"), body.get("category"),
+                                               body.get("importance", 3), body.get("tags"), body.get("source") or "api"))
+            if self.path == "/forget":
+                return self.send(200, forget(body.get("id")))
+            return self.send(404, {"error": "POST /remember or /forget"})
+        except SystemExit as e:
+            return self.send(503, {"error": str(e)})
+        except Exception as e:
+            return self.send(400, {"error": str(e)})
+
+
+def serve():
+    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+
+
+# ------------------------------------------------------------------ MCP (stdio JSON-RPC)
+TOOLS = [
+    {"name": "memory_search", "description": "Search the user's long-term memory (facts and rules) for these words. Use before answering anything about the user, their projects, people or preferences.",
+     "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}},
+    {"name": "memory_remember", "description": "Save one durable fact to long-term memory (what the user said, a decision, a preference). One fact per call, in plain words.",
+     "inputSchema": {"type": "object", "properties": {"fact": {"type": "string"}, "about": {"type": "string"}, "category": {"type": "string"},
+                                                       "importance": {"type": "integer", "minimum": 1, "maximum": 5}, "details": {"type": "string"}}, "required": ["fact"]}},
+    {"name": "memory_boot", "description": "The rules the user wants every session to start with.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "memory_recent", "description": "The newest facts in memory.", "inputSchema": {"type": "object", "properties": {"n": {"type": "integer"}}}},
+]
+
+
+def mcp():
+    for line in sys.stdin:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        mid, method, p = msg.get("id"), msg.get("method"), msg.get("params") or {}
+        if mid is None:
+            continue
+        try:
+            if method == "initialize":
+                res = {"protocolVersion": p.get("protocolVersion") or "2024-11-05", "capabilities": {"tools": {}},
+                       "serverInfo": {"name": "monolith-memory", "version": "1.0"}}
+            elif method == "tools/list":
+                res = {"tools": TOOLS}
+            elif method == "tools/call":
+                a, n = p.get("arguments") or {}, p.get("name")
+                out = (search(a.get("query", ""), a.get("limit", 12)) if n == "memory_search" else
+                       remember(a.get("fact"), a.get("details"), a.get("about"), a.get("category"), a.get("importance", 3), source="mcp") if n == "memory_remember" else
+                       boot() if n == "memory_boot" else recent(a.get("n", 15)) if n == "memory_recent" else None)
+                if out is None:
+                    raise ValueError("unknown tool " + str(n))
+                res = {"content": [{"type": "text", "text": json.dumps(out, default=str, indent=1)}]}
+            elif method == "ping":
+                res = {}
+            else:
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "unknown method"}}), flush=True)
+                continue
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}, default=str), flush=True)
+        except BaseException as e:
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": str(e)}]}}), flush=True)
+
+
+# ------------------------------------------------------------------ setup (root)
+def install_skill():
+    if not os.path.exists(SKILL_SRC):
+        return []
+    done = []
+    pw = pwd.getpwnam(USER)
+    for d in SKILL_DIRS:
+        root = os.path.join(UHOME, d.split("/")[0])
+        if d != ".agents/skills" and not os.path.isdir(root):
+            continue  # that harness is not installed
+        dest = os.path.join(UHOME, d, "monolith-memory")
+        os.makedirs(dest, exist_ok=True)
+        shutil.copy(SKILL_SRC, os.path.join(dest, "SKILL.md"))
+        if os.geteuid() == 0:
+            for path in (os.path.join(UHOME, d), dest, os.path.join(dest, "SKILL.md")):
+                os.chown(path, pw.pw_uid, pw.pw_gid)
+        done.append(dest)
+    return done
+
+
+def setup():
+    out = {}
+    if not os.path.exists(KEYFILE):
+        c = import_key()
+        if c:
+            save_key(c)
+            out["key"] = "copied from Open WebUI's monolith_brain tool"
+        else:
+            out["key"] = "not found: give it once with  monolith-memory set-key URL  (it asks for the key)"
+    else:
+        out["key"] = "already set"
+    out["skill"] = install_skill()
+    if os.geteuid() == 0 and os.path.exists("/etc/systemd/system/monolith-memory.service"):
+        subprocess.run(["systemctl", "daemon-reload"])
+        subprocess.run(["systemctl", "enable", "monolith-memory"], capture_output=True)
+        subprocess.run(["systemctl", "restart", "monolith-memory"])
+        out["service"] = "running on 127.0.0.1:%d" % PORT
+    return out
+
+
+def status():
+    s = {"key_file": os.path.exists(KEYFILE)}
+    try:
+        s["facts_sample"] = len(recent(1))
+        s["database"] = "answers"
+    except SystemExit as e:
+        s["database"] = str(e)
+    except Exception as e:
+        s["database"] = "error: %s" % e
+    return s
+
+
+def main(a):
+    cmd = a[0] if a else ""
+    if cmd == "serve":
+        return serve()
+    if cmd == "mcp":
+        return mcp()
+    if cmd == "search" and len(a) > 1:
+        out = search(" ".join(a[1:]))
+    elif cmd == "remember" and len(a) > 1:
+        opts, words, i = {}, [], 1
+        while i < len(a):
+            if a[i] in ("--about", "--category", "--importance", "--details") and i + 1 < len(a):
+                opts[a[i][2:]] = a[i + 1]
+                i += 2
+            else:
+                words.append(a[i])
+                i += 1
+        out = remember(" ".join(words), opts.get("details"), opts.get("about"), opts.get("category"), opts.get("importance", 3), source="cli")
+    elif cmd == "boot":
+        out = boot()
+    elif cmd == "recent":
+        out = recent(int(a[1]) if len(a) > 1 else 15)
+    elif cmd == "forget" and len(a) == 2:
+        out = forget(a[1])
+    elif cmd == "setup":
+        out = setup()
+    elif cmd == "status":
+        out = status()
+    elif cmd == "set-key" and len(a) == 2:
+        import getpass
+        save_key({"url": a[1].rstrip("/"), "key": getpass.getpass("brain key (hidden): ").strip()})
+        out = status()
+    else:
+        sys.exit(__doc__)
+    print(json.dumps(out, indent=1, default=str))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

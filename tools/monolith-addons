@@ -294,7 +294,11 @@ def comfyui_install():
         if run(["python3", "-m", "venv", os.path.join(COMFY, "venv")], user=True).returncode:
             run(["apt-get", "install", "-y", "python3-venv"], timeout=1800)
             run(["python3", "-m", "venv", os.path.join(COMFY, "venv")], user=True, check=True)
-    pip = [py, "-m", "pip", "install", "-q", "--disable-pip-version-check"]
+    # pip 25.1+ resumes a cut-off download instead of starting a 2 GB wheel again from zero (this line drops often)
+    run([py, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--upgrade", "pip>=25.1"], user=True, timeout=1800)
+    pip = [py, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--timeout", "120", "--retries", "20"]
+    if run([py, "-m", "pip", "install", "--help"], user=True).stdout.count("--resume-retries"):
+        pip += ["--resume-retries", "50"]
     if run([py, "-c", "import torch"], user=True).returncode:
         run(pip + ["torch", "torchvision", "torchaudio", "--index-url", TORCH_INDEX], user=True, check=True, timeout=7200)
     run(pip + ["-r", os.path.join(COMFY, "requirements.txt")], user=True, check=True, timeout=3600)

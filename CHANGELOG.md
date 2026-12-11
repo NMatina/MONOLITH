@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.9 (2026-12-11)
+
+- ComfyUI's install survives a dropping line: pip is upgraded first so a cut-off PyTorch download resumes where it stopped (`--resume-retries`) instead of starting the multi-GB wheels again from zero, with longer timeouts and more retries.
+
 ## 5.8 (2026-12-11)
 
 - The resume timer switches itself on (the dashboard makes sure of it at start), so it works from the first update.

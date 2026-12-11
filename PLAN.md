@@ -27,7 +27,7 @@ Last update: 2026-12-10, 21:45 Pacific (MONOLITH 4.1)
 ## Downloads
 | Model | 8-bit size | Where | State |
 |---|---|---|---|
-| Qwen4-35B-A3B Uncensored (AtomicChat) Q8_0 | 61 GB | ~/models | downloading (42 GB at 16:07Z) |
+| Qwen4-35B-A3B Uncensored (AtomicChat) Q8_0 | 61 GB | ~/models | **done** 2026-12-11; not in a slot, Nick picks |
 | Inkling 2 Mini UD-Q8_K_XL | 23.5 GB | ~/models | **done** 2026-12-11 (with vision file); not in a slot, Nick picks |
 | Gemma 4 31B UD-Q8_K_XL | 36 GB | ~/models | **done** 2026-12-11 (with vision file); not in a slot, Nick picks |
 | GLM-5.3-Flash Q8_0 | 341 GB | SLOW | downloading (hf download from the Terminal tab; 269 GB on disk at 16:07Z incl. stale partial files to clean after) |

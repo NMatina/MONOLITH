@@ -113,6 +113,29 @@ def fit(gb, hw):
     return "no"
 
 
+RULES_FILE = os.path.join(CFG_DIR, "model-rules.json")
+
+
+def rules():
+    """Your quality floor: never download below min_download_bits, never put below min_run_bits in a slot."""
+    r = {"min_download_bits": 8, "min_run_bits": 6}
+    r.update({k: v for k, v in (read_json(RULES_FILE, {}) or {}).items() if k in r and isinstance(v, (int, float))})
+    return r
+
+
+def bits(quant):
+    """Bits per weight a quant name stands for (Q8_0 -> 8, UD-Q6_K_XL -> 6, BF16 -> 16). None when unknown."""
+    q = (quant or "").upper()
+    if re.search(r"(^|[^A-Z])(F32)", q):
+        return 32
+    if re.search(r"(^|[^A-Z])(BF16|F16)", q):
+        return 16
+    if re.search(r"(MX|NV)FP4", q):
+        return 4
+    m = re.search(r"I?Q(\d)", q)
+    return int(m.group(1)) if m else None
+
+
 # ------------------------------------------------------------------ GGUF header (name, size, context, MTP)
 def gguf_meta(path):
     """Read the model's own facts from its GGUF header. Stops before the tokenizer, so it is quick."""
@@ -228,7 +251,7 @@ def installed(hw):
                 q = QUANT.findall(key)
                 info = meta_cached(first, cache)
                 models.append({"path": first, "file": names[0], "folder": dirpath, "root": root, "key": key,
-                               "title": info.get("name") or key, "quant": q[-1].upper() if q else "",
+                               "title": info.get("name") or key, "quant": q[-1].upper() if q else "", "bits": bits(q[-1]) if q else None,
                                "gb": round(gb, 1), "parts": len(names), "parts_total": total,
                                "complete": len(names) == total, "vision": bool(find_mmproj(first)),
                                "arch": info.get("arch"), "size_label": info.get("size_label"),
@@ -353,6 +376,10 @@ def assign(slot, path):
             sys.exit("not a .gguf model: %s" % path)
         if not any(os.path.realpath(path).startswith(os.path.realpath(r) + os.sep) for r in roots()):
             sys.exit("models must live in one of: %s" % ", ".join(roots()))
+        q = QUANT.findall(PARTS.sub("", os.path.basename(path))[:-5] if path.endswith(".gguf") else "")
+        b, floor = (bits(q[-1]) if q else None), rules()["min_run_bits"]
+        if b is not None and b < floor:
+            sys.exit("that model is %d-bit. Your rule: nothing below %d-bit runs (%s)" % (b, floor, RULES_FILE))
         s[slot] = path
     os.makedirs(CFG_DIR, exist_ok=True)
     write_json(SLOTS_FILE, s)
@@ -453,10 +480,13 @@ def repo_files(repo):
     rows = []
     for e in quants.values():
         gb = e["bytes"] / 1e9
-        rows.append({"quant": e["quant"], "gb": round(gb, 1), "files": len(e["files"]), "fit": fit(gb, hw)})
+        b = bits(e["quant"])
+        rows.append({"quant": e["quant"], "gb": round(gb, 1), "files": len(e["files"]), "fit": fit(gb, hw), "bits": b,
+                     "allowed": b is None or b >= rules()["min_download_bits"]})
     rows.sort(key=lambda r: -r["gb"])
-    best = next((r["quant"] for r in rows if r["fit"] == "gpu"), None) or next((r["quant"] for r in rows if r["fit"] == "mixed"), None)
-    return {"repo": repo, "quants": rows, "side": side, "best": best, "hw": hw, "_raw": quants}
+    ok = [r for r in rows if r["allowed"]]
+    best = next((r["quant"] for r in ok if r["fit"] == "gpu"), None) or next((r["quant"] for r in ok if r["fit"] == "mixed"), None)
+    return {"repo": repo, "quants": rows, "side": side, "best": best, "hw": hw, "rules": rules(), "_raw": quants}
 
 
 # ------------------------------------------------------------------ downloads (background, resumable)
@@ -465,6 +495,9 @@ def download(repo, quant, dest_root=None):
     q = info["_raw"].get(quant)
     if not q:
         sys.exit("%s has no size called %s. It has: %s" % (repo, quant, ", ".join(info["_raw"])))
+    b, floor = bits(quant), rules()["min_download_bits"]
+    if b is not None and b < floor:
+        sys.exit("%s is %d-bit. Your rule: nothing below %d-bit is downloaded (%s)" % (quant, b, floor, RULES_FILE))
     dest = os.path.join(dest_root or roots()[0], repo.split("/")[-1].lower().replace("-gguf", ""))
     files = list(q["files"])
     mm = [s for s in info["side"] if re.search(r"mmproj.*F16", s["path"], re.I) and "BF16" not in s["path"].upper()]
@@ -772,7 +805,7 @@ def state():
     if not router:  # before any slot is set, the one brain model counts as the default
         e = env()
         single = {"path": e.get("MONOLITH_MODEL"), "alias": alias, "loaded": bool(have)}
-    return {"hw": hw, "slots": slot_rows, "router": router, "single": single, "alias": alias,
+    return {"hw": hw, "rules": rules(), "slots": slot_rows, "router": router, "single": single, "alias": alias,
             "installed": installed(hw), "downloads": sorted(jobs(), key=download_order), "roots": roots()}
 
 

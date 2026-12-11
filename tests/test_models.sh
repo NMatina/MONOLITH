@@ -27,7 +27,7 @@ r = sys.argv[1]
 gguf(r + "/big/Q6/Big-Q6_K-00001-of-00002.gguf", "Big Model", "qwen4moe", 262144, 1)
 gguf(r + "/big/Q6/Big-Q6_K-00002-of-00002.gguf", "Big Model", "qwen4moe", 262144, 1)
 gguf(r + "/big/mmproj-F16.gguf", "vision", "clip", 0, 0)
-gguf(r + "/small/Small-Q4_K_M.gguf", "Small Model", "llama", 32768, 0)
+gguf(r + "/small/Small-Q8_0.gguf", "Small Model", "llama", 32768, 0)
 EOF
 printf '{"name":"p","dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app"]}}}' > "$HOME/.dsh/profiles/web/package.json"
 printf '[]\n' > "$HOME/.dsh/profiles/web/cordis.patch.yml"
@@ -39,7 +39,7 @@ check "the vision file is not listed as a model" '! printf "%s" "$S" | grep -q "
 check "no slots: one-model mode" '[ ! -f "$HOME/.config/monolith/models.ini" ] && "$ROOT/bin/monolith-brain" | grep -q -- "-m $HOME/models/big/Q6/Big-Q6_K-00001-of-00002.gguf"'
 
 "$M" assign ultra "$HOME/models/big/Q6" >/dev/null 2>&1
-"$M" assign low "$HOME/models/small/Small-Q4_K_M.gguf" >/dev/null 2>&1
+"$M" assign low "$HOME/models/small/Small-Q8_0.gguf" >/dev/null 2>&1
 I="$HOME/.config/monolith/models.ini"
 check "a section per filled slot" 'grep -q "^\[monolith-ultra\]" "$I" && grep -q "^\[monolith-low\]" "$I" && ! grep -q "^\[monolith-high\]" "$I"'
 check "the default name follows the strongest slot" '[ "$(grep -c "^alias = qwen4" "$I")" = 1 ] && sed -n "/^\[monolith-ultra\]/,/^$/p" "$I" | grep -q "^alias = qwen4"'
@@ -49,12 +49,20 @@ P="$HOME/.dsh/profiles/web/cordis.patch.yml"
 check "DSH gets the MONOLITH provider with both slots, strongest first" 'grep -q "id: llm-pi-ai" "$P" && [ "$(grep -n "id: monolith-ultra" "$P" | cut -d: -f1)" -lt "$(grep -n "id: monolith-low" "$P" | cut -d: -f1)" ]'
 check "only the vision model takes images in DSH" 'grep -A3 "id: monolith-ultra" "$P" | grep -q "input: \[text, image\]" && grep -A3 "id: monolith-low" "$P" | grep -q "input: \[text\]$"'
 check "models outside the model folders are refused" '! "$M" assign high /etc/hostname 2>/dev/null && ! grep -q hostname "$HOME/.config/monolith/slots.json"'
-check "unknown slots are refused" '! "$M" assign mega "$HOME/models/small/Small-Q4_K_M.gguf" 2>/dev/null'
-"$M" assign apocalypse "$HOME/models/small/Small-Q4_K_M.gguf" >/dev/null 2>&1
+check "unknown slots are refused" '! "$M" assign mega "$HOME/models/small/Small-Q8_0.gguf" 2>/dev/null'
+"$M" assign apocalypse "$HOME/models/small/Small-Q8_0.gguf" >/dev/null 2>&1
 check "APOCALYPSE is never the default and reads from disk" 'sed -n "/^\[monolith-apocalypse\]/,/^$/p" "$I" | grep -q "^fit = off" && ! sed -n "/^\[monolith-apocalypse\]/,/^$/p" "$I" | grep -q "^alias"'
 "$M" assign apocalypse none >/dev/null 2>&1
 "$M" assign ultra none >/dev/null 2>&1; "$M" assign low none >/dev/null 2>&1
 check "clearing every slot goes back to one-model mode" '[ ! -f "$I" ] && ! grep -q "llm-pi-ai" "$P"'
+
+python3 - "$HOME/models" <<'EOF2'
+import struct, sys, os
+os.makedirs(sys.argv[1] + "/low", exist_ok=True)
+open(sys.argv[1] + "/low/Tiny-UD-IQ2_XXS.gguf", "wb").write(b"GGUF" + struct.pack("<IQQ", 3, 0, 0))
+EOF2
+check "the run floor keeps a 2-bit model out of every slot" '! "$M" assign low "$HOME/models/low/Tiny-UD-IQ2_XXS.gguf" 2>/dev/null'
+check "the floor can be changed" 'echo "{\"min_run_bits\": 2}" > "$HOME/.config/monolith/model-rules.json" && "$M" assign low "$HOME/models/low/Tiny-UD-IQ2_XXS.gguf" >/dev/null 2>&1; r=$?; rm -f "$HOME/.config/monolith/model-rules.json"; "$M" assign low none >/dev/null 2>&1; [ $r = 0 ]'
 
 echo; echo "passed $PASS, failed $FAIL"
 [ "$FAIL" = 0 ]

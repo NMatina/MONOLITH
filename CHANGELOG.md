@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.2 (2026-12-10)
+
+- **Quality floor.** Nothing below 8-bit is downloaded and nothing below 6-bit goes in a slot. The Library hides smaller sizes, `monolith models download` and slot changes refuse them, and installed models below the floor are marked. Change the limits in `~/.config/monolith/model-rules.json` (`{"min_download_bits": 8, "min_run_bits": 6}`).
+
 ## 3.1 (2026-12-10)
 
 - **☢ APOCALYPSE slot**, a fifth slot for the biggest model you own, even one larger than graphics memory plus RAM. It is never the default: it runs only when an app asks for `monolith-apocalypse` (DSH, Open WebUI and the API all list it). Experts stay in the model file and are read from disk as needed, with a fixed 32K context (`MONOLITH_APOC_CTX`), so expect minutes per answer. Keep it on a fast NVMe drive.

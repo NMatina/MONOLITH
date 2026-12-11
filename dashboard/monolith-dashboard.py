@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 3.1 · 2026-12-10"
-RELEASE = "3.1"
+VERSION = "MONOLITH 3.2 · 2026-12-10"
+RELEASE = "3.2"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -2125,7 +2125,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 3.1">3.1</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 3.2">3.2</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2293,7 +2293,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">3.1</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">3.2</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2431,7 +2431,7 @@ const mgb=g=>g>=100?g.toFixed(0)+' GB':g.toFixed(1)+' GB';
 const mfit={gpu:'⚡ all on GPU',mixed:'◐ GPU + RAM (slower)',disk:'☢ reads from disk (APOCALYPSE only)',no:'✕ too big for this machine now'};
 function mtitle(m){return (m.title&&m.title!==m.key?m.title+' ':'')+(m.quant||'')}
 function mdlRender(){const d=MD.d;if(!d)return;const hw=d.hw||{};
-document.getElementById('mdl-sub').textContent=`${(hw.gpus||[]).length} GPU · ${hw.vram_gb||0} GB VRAM · ${hw.ram_gb||0} GB RAM`+(d.router?' · slot mode':'');
+document.getElementById('mdl-sub').textContent=`${(hw.gpus||[]).length} GPU · ${hw.vram_gb||0} GB VRAM · ${hw.ram_gb||0} GB RAM`+(d.router?' · slot mode':'')+` · rule: download ${(d.rules||{}).min_download_bits||8}-bit+, run ${(d.rules||{}).min_run_bits||6}-bit+`;
 const byPath={};(d.installed||[]).forEach(m=>byPath[m.path]=m);
 const opts=(d.installed||[]).filter(m=>m.complete).map(m=>`<option value="${esc(m.path)}">${esc(mtitle(m))} · ${mgb(m.gb)}</option>`).join('');
 document.getElementById('mslots').innerHTML=(d.slots||[]).map(s=>{const m=byPath[s.path];
@@ -2459,7 +2459,7 @@ const q=(document.getElementById('mdl-q').value||'').toLowerCase();const inst=(d
 const inSlot={};(d.slots||[]).forEach(s=>{if(s.path)(inSlot[s.path]=inSlot[s.path]||[]).push(s.slot)});
 document.getElementById('mdl-n').textContent=`· ${(d.installed||[]).length} model${(d.installed||[]).length===1?'':'s'} · ${mgb((d.installed||[]).reduce((a,m)=>a+m.gb,0))}`;
 document.getElementById('mdl-inst').innerHTML=inst.length?inst.map(m=>`<div class=mrow draggable=${m.complete} ondragstart="event.dataTransfer.setData('text/plain',this.dataset.p)" data-p="${esc(m.path)}">
-<div class=mi><b>${esc(m.title||m.key)}</b> <span class=mchip>${esc(m.quant||'?')}</span>${m.size_label?`<span class=mchip>${esc(m.size_label)}</span>`:''}<span class="mchip ${m.fit}">${mfit[m.fit]}</span>${m.vision?'<span class=mchip>👁 vision</span>':''}${m.mtp?'<span class=mchip>⚡ MTP</span>':''}${m.ctx_max?`<span class=mchip>${Math.round(m.ctx_max/1024)}K max context</span>`:''}${m.complete?'':`<span class="mchip bad">${m.parts}/${m.parts_total} parts</span>`}
+<div class=mi><b>${esc(m.title||m.key)}</b> <span class=mchip>${esc(m.quant||'?')}</span>${m.size_label?`<span class=mchip>${esc(m.size_label)}</span>`:''}<span class="mchip ${m.fit}">${mfit[m.fit]}</span>${m.vision?'<span class=mchip>👁 vision</span>':''}${m.mtp?'<span class=mchip>⚡ MTP</span>':''}${m.ctx_max?`<span class=mchip>${Math.round(m.ctx_max/1024)}K max context</span>`:''}${m.complete?'':`<span class="mchip bad">${m.parts}/${m.parts_total} parts</span>`}${m.bits&&m.bits<((d.rules||{}).min_run_bits||6)?`<span class="mchip bad" title="Below your rule: it cannot go in a slot">below ${(d.rules||{}).min_run_bits||6}-bit rule</span>`:''}
 <div class=mp title="${esc(m.path)}">${esc(m.folder)}</div></div><div class=mgb>${mgb(m.gb)}</div>
 <div class=ms title="Put in slot">${MSL.map(k=>`<button class="mbtn ${(inSlot[m.path]||[]).includes(k)?'in':''}" data-s=${k} ${m.complete?'':'disabled'} onclick="mset('${k}',this.closest('.mrow').dataset.p)"><span>${k==='apocalypse'?'☢':k[0].toUpperCase()}</span></button>`).join('')}<button class=mbtn title="Delete this model from disk" ${(inSlot[m.path]||[]).length?'disabled':''} onclick="mdel(this.closest('.mrow').dataset.p,'${esc(mtitle(m))}',${m.gb})">🗑</button></div></div>`).join('')
 :`<div class=mdl-empty>No models found in ${(d.roots||[]).map(esc).join(', ')||'~/models'}.<br>Open the 📚 LIBRARY to get one.</div>`}
@@ -2476,8 +2476,8 @@ document.getElementById('ml-list').innerHTML=(d.models||[]).map(r=>`<div class=m
 async function libOpen(el){const repo=el.dataset.r;el.classList.toggle('open');if(!el.classList.contains('open'))return;const box=el.querySelector('.mq');box.innerHTML='<div class=g>reading the repo…</div>';
 let d;try{d=await fetch('/models/files?repo='+encodeURIComponent(repo)).then(r=>r.json())}catch(e){d={error:String(e)}}
 if(d.error){box.innerHTML='<div class=g>'+esc(d.error)+'</div>';return}
-box.innerHTML=`<table>${(d.quants||[]).map(q=>`<tr class="${q.quant===d.best?'best':''}"><td><b>${esc(q.quant)}</b>${q.quant===d.best?' <span class="mchip loaded">best fit here</span>':''}</td><td class=mgb>${mgb(q.gb)}</td><td><span class="mchip ${q.fit}">${mfit[q.fit]}</span></td><td>${q.files>1?q.files+' parts':''}</td>
-<td style="text-align:right"><button class="mbtn go" onclick="mget('${esc(repo)}','${esc(q.quant)}',${q.gb},'${q.fit}')">⬇ Download</button></td></tr>`).join('')}</table>${(d.side||[]).some(s=>/mmproj/i.test(s.path))?'<div class=g style="margin-top:4px">👁 vision file comes with it</div>':''}`}
+const hid=(d.quants||[]).filter(q=>!q.allowed).length;box.innerHTML=`<table>${(d.quants||[]).filter(q=>q.allowed).map(q=>`<tr class="${q.quant===d.best?'best':''}"><td><b>${esc(q.quant)}</b>${q.quant===d.best?' <span class="mchip loaded">best fit here</span>':''}</td><td class=mgb>${mgb(q.gb)}</td><td><span class="mchip ${q.fit}">${mfit[q.fit]}</span></td><td>${q.files>1?q.files+' parts':''}</td>
+<td style="text-align:right"><button class="mbtn go" onclick="mget('${esc(repo)}','${esc(q.quant)}',${q.gb},'${q.fit}')">⬇ Download</button></td></tr>`).join('')}</table>${hid?`<div class=g style="margin-top:4px">${hid} smaller size${hid>1?'s':''} hidden: your rule is ${(d.rules||{}).min_download_bits||8}-bit or better</div>`:''}${!(d.quants||[]).some(q=>q.allowed)?'<div class=g>No size of this model meets your rule.</div>':''}${(d.side||[]).some(s=>/mmproj/i.test(s.path))?'<div class=g style="margin-top:4px">👁 vision file comes with it</div>':''}`}
 async function mget(repo,quant,g,fit){if(!confirm(`Download ${repo} ${quant} (${mgb(g)})? It resumes if stopped.`+(fit==='no'?'\n\nIt is too big to run on this machine as it is now (fine if more graphics cards are coming).':'')))return;const r=await mpost({act:'download',repo,quant});if(r&&r.ok)mdlView('mine');loadModels()}
 async function log(k){if(open_[k]){delete open_[k];go();return}const r=await fetch('/log?key='+encodeURIComponent(k)).then(r=>r.text());open_[k]=r||'(empty log)';go()}
 var GO_N=0,SVC={};

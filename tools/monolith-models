@@ -192,21 +192,26 @@ def meta_cached(path, cache):
 
 
 # ------------------------------------------------------------------ what is on disk
+def _ls(path):
+    try:
+        return os.listdir(path)
+    except OSError:
+        return []
+
+
 def roots():
     dirs = [os.path.join(HOME, "models")]
     dirs += [d for d in (env().get("MONOLITH_MODELS_DIRS") or os.environ.get("MONOLITH_MODELS_DIRS", "")).split(":") if d]
     for base in ("/media", "/mnt"):  # extra drives: any <drive>/monolith/models folder
         try:
-            for user in os.listdir(base):
-                for drive in (os.listdir(os.path.join(base, user)) if os.path.isdir(os.path.join(base, user)) else []):
-                    d = os.path.join(base, user, drive, "monolith", "models")
-                    if os.path.isdir(d):
-                        dirs.append(d)
-                d = os.path.join(base, user, "monolith", "models")
+            users = os.listdir(base)
+        except OSError:
+            continue
+        for user in users:  # one unreadable folder (another user's drives) must not hide the rest
+            top = os.path.join(base, user)
+            for d in [os.path.join(top, "monolith", "models")] + [os.path.join(top, x, "monolith", "models") for x in _ls(top)]:
                 if os.path.isdir(d):
                     dirs.append(d)
-        except OSError:
-            pass
     seen, out = set(), []
     for d in dirs:
         r = os.path.realpath(d)

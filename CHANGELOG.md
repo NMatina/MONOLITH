@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.7 (2026-12-10)
+
+- The Models tab now finds models on every extra drive. One unreadable folder under /media (another user's drives) used to stop the whole scan, so models on a second drive did not show.
+- PLAN.md: the living plan for the V100 build, models and downloads.
+
 ## 3.6 (2026-12-10)
 
 - Terminal tab fix: Ubuntu's ttyd package starts its own password-login terminal on port 7681, which the tab was showing. MONOLITH's terminal moves to 7682 and the package's own service is switched off.

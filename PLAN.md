@@ -1,0 +1,58 @@
+# MONOLITH plan (living document, updated as we go)
+
+Last update: 2026-12-10, 20:05 Pacific
+
+## Rules
+- Download nothing below **8-bit**. Run nothing below **6-bit**. (Enforced by MONOLITH 3.2+, `~/.config/monolith/model-rules.json`.)
+- Keep nothing inferior to what sits in a slot.
+- No 3.x Qwen models.
+
+## Machine
+| Part | Now | After V100 day |
+|---|---|---|
+| GPUs | RTX 3050 6 GB | 2x Tesla V100S 32 GB + RTX 3050 = 70 GB VRAM |
+| RAM | 64 GB DDR4 | same |
+| Fast disk (NVMe) | 938 GB, ~387 GB free on Dec 10 | |
+| SLOW STORAGE (sdb2) | 916 GB, 272 GB free (books 284, music 45, models 269) | |
+
+## Slots (Models tab)
+| Slot | Model | Status |
+|---|---|---|
+| LOW | empty | wait for a real 4.x small model |
+| MEDIUM | empty | candidate: Inkling 2 Mini Q8 (downloading) |
+| **HIGH (default)** | Qwen4-35B-A3B UD-Q8_K_XL, 62 GB | failed to load on the 3050 since the 64K floor (3.3). Fix for now: `MONOLITH_CTX_MIN=16384` |
+| ULTRA | empty | best 4.x coding model when one exists; Qwen4 Uncensored Q8 is a candidate |
+| APOCALYPSE | empty | GLM-5.3-Flash Q8 when complete (never the default) |
+
+## Downloads
+| Model | 8-bit size | Where | State |
+|---|---|---|---|
+| Qwen4-35B-A3B Uncensored (AtomicChat) Q8_0 | 61 GB | ~/models | downloading |
+| Inkling 2 Mini UD-Q8_K_XL | 23.5 GB | ~/models | downloading |
+| Gemma 4 31B UD-Q8_K_XL | 36 GB | ~/models | downloading |
+| GLM-5.3-Flash Q8_0 | 341 GB | SLOW | resumed (hf download, about 190 GB already there) |
+| Inkling 2 Small UD-Q8_K_XL | 484 GB | | **does not fit any disk**: needs a new drive |
+| Nemotron 3.5 Super Q8_0 | 132 GB | | after GLM, if space allows |
+| Ling 3.2 air Q8_0 | 136 GB | | after GLM, if space allows |
+| MiniMax M3.1 Flash UD-Q8_K_XL | 259 GB | | needs a new drive |
+| DeepSeek V4.1 Flash UD-Q8_K_XL | 508 GB | | needs a new drive |
+
+Space: NVMe ~387 GB free minus ~115 GB still coming = ~270 GB left. SLOW 272 GB free, GLM needs ~150 GB more (plus stale partial files to clean after it finishes). The archive list needs **a 4 to 8 TB drive**.
+
+## V100 day checklist
+1. Timeshift snapshot.
+2. Install the cards, the QuixiAI driver, then lock it (`sudo apt-mark hold` on the driver packages). `nvidia-smi` shows 3 cards.
+3. **`monolith engine build`** (Terminal tab): rebuilds llama.cpp for compute 7.0 + 8.6 with a CUDA 12 toolkit (CUDA 13 cannot build for V100). Until then the brain cannot use the V100s.
+4. Remove the 16K floor: `sed -i '/MONOLITH_CTX_MIN/d' ~/.config/monolith/monolith.env`, `monolith models preset`, `monolith restart`.
+5. Check the Models tab: HIGH should say "all on GPU".
+6. Benchmarks to run: llama.cpp vs Strata (a Reddit user reports Qwen4 Q8 at ~180 tok/s on Strata with V100 16+32 GB); experts k=8 vs k=16 (`override-kv qwen4exp.expert_used_count=int:16`); `MONOLITH_ENGRAM_CPU=1` (n-gram table in RAM, more VRAM for context).
+7. Switch on Hermes (Harness tab, ADD-ONS), then `hermes pm install chromium` for its browser tools.
+
+## Harnesses
+- Open WebUI, DeepSeek Harness (DSH), Hermes (add-on, needs 64K context), MONOLITH agent.
+- Web search: SearXNG add-on on 127.0.0.1:8888.
+
+## Ideas parked
+- Download queue (one at a time, full speed each).
+- Per-slot "16 experts" switch if the V100 test wins.
+- Eq. 4 router fix (only an SGLang patch exists).

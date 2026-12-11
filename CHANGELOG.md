@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.5 (2026-12-10)
+
+- **`monolith engine build`** rebuilds the brain engine (llama.cpp) for every graphics card in the machine. The engine is compiled for the cards present at install time, so a card added later (a V100 next to an RTX 3050) needs this, or the engine cannot use it. It picks a CUDA 12 toolkit when a V100 is in (CUDA 13 cannot build for Volta) and keeps the old build until the new one works. `monolith engine status` shows what it was built for.
+- The Models tab and the installer warn when the cards and the engine do not match.
+- `MONOLITH_ENGRAM_CPU=1` keeps Qwen4's n-gram table in system RAM instead of on the cards (experimental; leaves more graphics memory for context).
+
 ## 3.4 (2026-12-10)
 
 - **⌨ Terminal tab**: a real shell in the dashboard (ttyd), running as you, reachable only from this computer. Paste commands straight into MONOLITH; `sudo` asks for your password as usual. The update installs ttyd the first time.

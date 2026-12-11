@@ -205,6 +205,13 @@ else
     (cd "$HOME/engines/llama.cpp" && cmake -B build -DGGML_CUDA=$CUDA ${ARCHS:+-DCMAKE_CUDA_ARCHITECTURES="$ARCHS"} -DCMAKE_BUILD_TYPE=Release >/dev/null \
         && cmake --build build -j "$(nproc)" --target llama-server llama-bench 2>&1 | grep -E "error|warning: .*deprecated" | tail -5 || true)
     [ -x "$ENGINE" ] && ok "llama.cpp $TAG built" || { warn "llama.cpp did not build. Send the output above to whoever helps you."; exit 1; }
+    [ -n "$ARCHS" ] && echo "$ARCHS" > "$HOME/engines/llama.cpp/build/.monolith-archs"
+fi
+# a card added since the engine was built (a V100 next to the old card) needs a rebuild, or the engine cannot use it
+if [ -x "$ENGINE" ] && command -v nvidia-smi >/dev/null && nvidia-smi >/dev/null 2>&1; then
+    NOW=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | tr -d '. ' | sort -u | paste -sd';')
+    WAS=$(cat "$HOME/engines/llama.cpp/build/.monolith-archs" 2>/dev/null || echo unknown)
+    [ "$NOW" = "$WAS" ] || warn "the brain engine was built for compute $WAS, the cards are $NOW: run  monolith engine build"
 fi
 
 MODEL_OK=0

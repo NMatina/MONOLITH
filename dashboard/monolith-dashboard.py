@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 3.4 · 2026-12-10"
-RELEASE = "3.4"
+VERSION = "MONOLITH 3.5 · 2026-12-10"
+RELEASE = "3.5"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -2146,7 +2146,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 3.4">3.4</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 3.5">3.5</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2314,6 +2314,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <input id=mdl-q placeholder="filter installed…" oninput=mdlRender()>
 <div class=mdl-views><button id=mv-mine class=on onclick="mdlView('mine')">SLOTS &amp; INSTALLED</button><button id=mv-lib onclick="mdlView('lib')">📚 LIBRARY</button></div></div>
 <div class=mdl-scroll id=mdl-mine>
+<div id=mdl-eng style="display:none;margin:4px 0 8px;padding:8px 12px;border:1px solid #d29922;border-radius:8px;background:rgba(210,153,34,.1);color:#e3b341"></div>
 <div class=mdl-h>BRAIN SLOTS</div><div class=mslots id=mslots></div>
 <div class=mdl-h>WHERE THE SLOTS SHOW UP</div><div class=mhar id=mhar></div>
 <div id=mdl-dlwrap style="display:none"><div class=mdl-h>DOWNLOADS</div><div id=mdl-dl></div></div>
@@ -2324,7 +2325,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">3.4</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">3.5</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2474,6 +2475,7 @@ const mfit={gpu:'⚡ all on GPU',mixed:'◐ GPU + RAM (slower)',disk:'☢ reads 
 function mtitle(m){return (m.title&&m.title!==m.key?m.title+' ':'')+(m.quant||'')}
 function mdlRender(){const d=MD.d;if(!d)return;const hw=d.hw||{};
 document.getElementById('mdl-sub').textContent=`${(hw.gpus||[]).length} GPU · ${hw.vram_gb||0} GB VRAM · ${hw.ram_gb||0} GB RAM`+(d.router?' · slot mode':'')+` · rule: download ${(d.rules||{}).min_download_bits||8}-bit+, run ${(d.rules||{}).min_run_bits||6}-bit+`;
+const eg=d.engine||{},ee=document.getElementById('mdl-eng');ee.style.display=eg.rebuild?'block':'none';if(eg.rebuild)ee.innerHTML=`⚠ <b>The brain engine was built for compute ${esc(eg.built)}, but the cards in this machine are ${esc(eg.gpus)}.</b> It cannot use the new card until it is rebuilt (10 to 20 minutes): run <code>monolith engine build</code> in the ⌨ Terminal tab.`;
 const byPath={};(d.installed||[]).forEach(m=>byPath[m.path]=m);
 const opts=(d.installed||[]).filter(m=>m.complete).map(m=>`<option value="${esc(m.path)}">${esc(mtitle(m))} · ${mgb(m.gb)}</option>`).join('');
 document.getElementById('mslots').innerHTML=(d.slots||[]).map(s=>{const m=byPath[s.path];

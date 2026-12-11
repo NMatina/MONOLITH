@@ -324,6 +324,8 @@ def write_preset():
             lines += ["n-gpu-layers = 99", "batch-size = 4096", "ubatch-size = 1024"] + (["n-cpu-moe = 99"] if info.get("experts") else [])
         if info.get("mtp") and hw["gpus"]:
             lines += ["spec-type = draft-mtp", "spec-draft-n-max = 2"]
+        if e.get("MONOLITH_ENGRAM_CPU") == "1" and hw["gpus"]:  # Qwen4's n-gram table in system RAM, more room on the cards
+            lines.append("override-tensor = engram=CPU")
         lines.append("")
     os.makedirs(CFG_DIR, exist_ok=True)
     with open(PRESET + ".tmp", "w", encoding="utf-8") as f:
@@ -805,7 +807,20 @@ def state():
     if not router:  # before any slot is set, the one brain model counts as the default
         e = env()
         single = {"path": e.get("MONOLITH_MODEL"), "alias": alias, "loaded": bool(have)}
-    return {"hw": hw, "rules": rules(), "slots": slot_rows, "router": router, "single": single, "alias": alias,
+    eng = {"gpus": "", "built": ""}
+    try:
+        cc = subprocess.run(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"], capture_output=True,
+                            text=True, timeout=20).stdout.split()
+        eng["gpus"] = ";".join(sorted({c.replace(".", "") for c in cc}))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        eng["built"] = open(os.path.join(HOME, "engines", "llama.cpp", "build", ".monolith-archs")).read().strip()
+    except OSError:
+        eng["built"] = "unknown"
+    # unknown = built before 3.5: only a mix of card types (a V100 added to the old card) surely needs a rebuild
+    eng["rebuild"] = bool(eng["gpus"]) and (eng["gpus"] != eng["built"] if eng["built"] != "unknown" else ";" in eng["gpus"])
+    return {"hw": hw, "rules": rules(), "engine": eng, "slots": slot_rows, "router": router, "single": single, "alias": alias,
             "installed": installed(hw), "downloads": sorted(jobs(), key=download_order), "roots": roots()}
 
 

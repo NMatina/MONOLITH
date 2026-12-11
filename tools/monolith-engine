@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# MONOLITH brain engine (llama.cpp): which graphics cards it was built for, and rebuilding it for the cards you have now.
+#   monolith-engine status        built for which cards, and which cards are in the machine
+#   monolith-engine build         rebuild for every card in the machine (10 to 20 minutes), then restart the brain
+#   monolith-engine build --tag bNNNN   a specific llama.cpp release instead of the newest
+# Volta (V100, compute 7.0) needs a CUDA 12 toolkit: CUDA 13 no longer builds for it.
+set -euo pipefail
+SRC="$HOME/engines/llama.cpp"
+MARK="$SRC/build/.monolith-archs"
+
+gpus() { nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | tr -d '. ' | sort -u | paste -sd';'; }
+built() { cat "$MARK" 2>/dev/null || echo unknown; }
+
+pick_nvcc() {   # the newest CUDA 12 toolkit when a Volta card is in; otherwise whatever nvcc there is
+    local want70=$1 c
+    if [ "$want70" = 1 ]; then
+        for c in $(ls -d /usr/local/cuda-12* 2>/dev/null | sort -V -r); do
+            [ -x "$c/bin/nvcc" ] && { echo "$c/bin/nvcc"; return; }
+        done
+    fi
+    command -v nvcc 2>/dev/null || { [ -x /usr/local/cuda/bin/nvcc ] && echo /usr/local/cuda/bin/nvcc; } || true
+}
+
+case "${1:-status}" in
+status)
+    echo "cards in the machine: compute $(gpus || echo none)"
+    echo "engine built for:     compute $(built)"
+    if [ "$(gpus)" = "$(built)" ]; then echo "OK: the engine matches the cards"
+    elif [ "$(built)" = unknown ]; then echo "built before MONOLITH 3.5, so unknown. After adding a card: monolith engine build"
+    else echo "REBUILD NEEDED: monolith engine build"; fi
+    ;;
+build)
+    TAG=""
+    [ "${2:-}" = --tag ] && TAG="${3:-}"
+    ARCHS=$(gpus)
+    [ -n "$ARCHS" ] || { echo "no NVIDIA card answers (nvidia-smi). Fix the driver first."; exit 1; }
+    want70=0; case ";$ARCHS;" in *";70;"*) want70=1;; esac
+    NVCC=$(pick_nvcc $want70)
+    [ -n "$NVCC" ] || { echo "no CUDA toolkit: sudo apt-get install nvidia-cuda-toolkit"; exit 1; }
+    VER=$("$NVCC" --version | sed -n 's/.*release \([0-9]*\)\.\([0-9]*\).*/\1.\2/p')
+    if [ "$want70" = 1 ] && [ "${VER%%.*}" -ge 13 ]; then
+        echo "Your CUDA toolkit is $VER, and CUDA 13 cannot build for the V100 (compute 7.0)."
+        echo "Install a CUDA 12 toolkit (it can sit next to 13), then run this again:"
+        echo "  sudo apt-get install cuda-toolkit-12-8     (from NVIDIA's apt repo)"
+        exit 1
+    fi
+    echo "building llama.cpp for compute $ARCHS with CUDA $VER ($NVCC)"
+    [ -n "$TAG" ] || TAG=$(git ls-remote --tags --refs https://github.com/ggml-org/llama.cpp.git 'b*' | sed 's#.*refs/tags/##' | grep -E '^b[0-9]+$' | sort -V | tail -1)
+    mkdir -p "$HOME/engines"
+    if [ -d "$SRC/.git" ]; then
+        git -C "$SRC" fetch -q --depth 1 origin tag "$TAG" && git -C "$SRC" checkout -q "$TAG"
+    else
+        git clone -q --depth 1 --branch "$TAG" https://github.com/ggml-org/llama.cpp.git "$SRC"
+    fi
+    cd "$SRC"
+    rm -rf build.new
+    cmake -B build.new -DGGML_CUDA=ON -DCMAKE_CUDA_COMPILER="$NVCC" -DCMAKE_CUDA_ARCHITECTURES="$ARCHS" -DCMAKE_BUILD_TYPE=Release >/dev/null
+    cmake --build build.new -j "$(nproc)" --target llama-server llama-bench 2>&1 | grep -E "error" | tail -5 || true
+    [ -x build.new/bin/llama-server ] || { echo "the build failed; the old engine is untouched"; exit 1; }
+    echo "$ARCHS" > build.new/.monolith-archs
+    rm -rf build.old; [ -d build ] && mv build build.old; mv build.new build
+    echo "built $TAG for compute $ARCHS (the old build is in build.old)"
+    sudo -n systemctl restart monolith-brain 2>/dev/null && echo "brain restarted" || echo "now run: monolith restart"
+    ;;
+*) sed -n '2,6p' "$0"; exit 1 ;;
+esac

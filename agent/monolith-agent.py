@@ -72,7 +72,7 @@ def hold(command, why, reasons):
     except Exception as e:
         return f"HELD, but the approval list could not be reached ({type(e).__name__}). Nothing was run. Ask your user to run it."
     return (f"HELD FOR APPROVAL (approval id {aid}): this touches " + "; ".join(reasons) + ". Nothing was run. "
-            "Tell your user it is waiting in the dashboard (Settings > MONOLITH). After they approve, call check_approval with this id to see the output.")
+            "Tell your user it is waiting for their OK in the MONOLITH dashboard (Harness tab > Hands, or the yellow badge). After they approve, call check_approval with this id to see the output.")
 
 
 # ---------- tools ----------

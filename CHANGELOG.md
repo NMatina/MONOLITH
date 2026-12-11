@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.7 (2026-12-10)
+
+- The agents' browser finds your own desktop session (display and its key) so it opens as a window you can watch, instead of running unseen.
+- Held actions now point to the right place: Harness tab > Hands (or the yellow badge).
+
 ## 4.6 (2026-12-10)
 
 - Runs the 4.5 setup steps (browser install, `monolith-hands`, the Open WebUI tool); they need the new updater, which 4.5 brought in.

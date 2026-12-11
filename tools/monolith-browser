@@ -54,23 +54,38 @@ JOBS = queue.Queue()
 STATE = {"mode": "starting", "error": ""}
 
 
+def _session_env():
+    """DISPLAY / XAUTHORITY / WAYLAND_DISPLAY from the user's own desktop session (gnome-shell, Xwayland, plasma...)."""
+    uid, best = os.getuid(), {}
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            name = open(f"/proc/{pid}/comm").read().strip()
+            if name not in ("gnome-shell", "Xwayland", "plasmashell", "kwin_wayland", "xfce4-session", "cinnamon", "gnome-session-b", "mutter"):
+                continue
+            env = dict(x.split("=", 1) for x in open(f"/proc/{pid}/environ", "rb").read().decode(errors="replace").split("\0") if "=" in x)
+        except (OSError, ValueError):
+            continue
+        got = {k: env[k] for k in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if env.get(k)}
+        if len(got) > len(best):
+            best = got
+    return best
+
+
 def display_env():
-    """Let Chromium open a window on the user's desktop (X11 or XWayland) when one is there."""
-    uid = os.getuid()
-    run = f"/run/user/{uid}"
-    os.environ.setdefault("XDG_RUNTIME_DIR", run)
-    if not os.environ.get("DISPLAY"):
-        socks = sorted(glob.glob("/tmp/.X11-unix/X*"))
-        if socks:
-            os.environ["DISPLAY"] = ":" + socks[0].rsplit("X", 1)[1]
+    """Let Chromium open a window on the user's own desktop when they are logged in."""
+    env = _session_env()
+    for k, v in env.items():
+        os.environ[k] = v
     if not os.environ.get("XAUTHORITY"):
-        auth = sorted(glob.glob(f"{run}/.mutter-Xwaylandauth.*")) + [f"{HOME}/.Xauthority"]
-        auth = [a for a in auth if os.path.exists(a)]
+        run = f"/run/user/{os.getuid()}"
+        auth = [a for a in sorted(glob.glob(f"{run}/.mutter-Xwaylandauth.*")) + [f"{HOME}/.Xauthority"] if os.path.exists(a)]
         if auth:
             os.environ["XAUTHORITY"] = auth[0]
-    if not os.environ.get("WAYLAND_DISPLAY") and os.path.exists(f"{run}/wayland-0"):
-        os.environ["WAYLAND_DISPLAY"] = "wayland-0"
-    return bool(os.environ.get("DISPLAY"))
+    return bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
 
 
 def worker():

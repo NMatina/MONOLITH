@@ -278,6 +278,41 @@ def install_skill():
     return done
 
 
+BEGIN, END = "<!-- MONOLITH memory: begin (managed, edits inside are replaced) -->", "<!-- MONOLITH memory: end -->"
+AGENTS_BLOCK = BEGIN + """
+## Long-term memory (this computer)
+You share one long-term memory with every other model and harness on this machine.
+- At the start of a session, read the user's standing rules and follow them: `curl -s http://127.0.0.1:8834/boot`
+- Before answering anything about the user, their businesses, projects, people, machines or preferences, search first: `curl -s "http://127.0.0.1:8834/search?q=two+or+three+words"`
+- When the user states a durable fact, decision, preference or correction, or asks you to remember something, save it (one fact per call): `curl -s -X POST http://127.0.0.1:8834/remember -H 'Content-Type: application/json' -d '{"fact":"...","about":"...","importance":3}'`
+- Never save passwords, keys, card or account numbers, or your own guesses. Details: the monolith-memory skill.
+""" + END
+
+
+def install_instructions():
+    """The memory hookup in the global instruction files harnesses read every session (DSH: ~/.dsh/AGENTS.md and ~/.agents/AGENTS.md)."""
+    done = []
+    pw = pwd.getpwnam(USER)
+    for d in (".agents", ".dsh"):
+        root = os.path.join(UHOME, d)
+        if d != ".agents" and not os.path.isdir(root):
+            continue
+        os.makedirs(root, exist_ok=True)
+        path = os.path.join(root, "AGENTS.md")
+        text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+        if BEGIN in text and END in text:
+            text = text[:text.index(BEGIN)] + AGENTS_BLOCK + text[text.index(END) + len(END):]
+        else:
+            text = (text.rstrip() + "\n\n" if text.strip() else "") + AGENTS_BLOCK + "\n"
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        if os.geteuid() == 0:
+            for x in (root, path):
+                os.chown(x, pw.pw_uid, pw.pw_gid)
+        done.append(path)
+    return done
+
+
 def setup():
     out = {}
     if not os.path.exists(KEYFILE):
@@ -290,6 +325,7 @@ def setup():
     else:
         out["key"] = "already set"
     out["skill"] = install_skill()
+    out["instructions"] = install_instructions()
     if os.geteuid() == 0 and os.path.exists("/etc/systemd/system/monolith-memory.service"):
         subprocess.run(["systemctl", "daemon-reload"])
         subprocess.run(["systemctl", "enable", "monolith-memory"], capture_output=True)

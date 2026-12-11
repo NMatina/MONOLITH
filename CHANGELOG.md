@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.2 (2026-12-10)
+
+- **Every session starts connected to memory.** A short MONOLITH memory section goes into the global instruction files harnesses read at the start of every session (`~/.agents/AGENTS.md`, and `~/.dsh/AGENTS.md` for DSH): read the standing rules, search before answering about the user, save durable facts. Your own text in those files is kept; only the marked section is managed.
+- Switching Hermes on installs the memory skill for it straight away.
+
 ## 4.1 (2026-12-10)
 
 - Harness tab, ADD-ONS: a 🧠 memory light (connected / offline).

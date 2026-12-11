@@ -213,6 +213,9 @@ WantedBy=multi-user.target
     run(["systemctl", "enable", "monolith-hermes"])
     run(["systemctl", "restart", "monolith-hermes"])
     save_settings(hermes=True)
+    mem = os.path.join(os.path.dirname(os.path.realpath(__file__)), "monolith-memory")
+    if os.access(mem, os.X_OK):  # the memory skill for Hermes too
+        subprocess.run([mem, "setup"], capture_output=True, timeout=120, env=dict(os.environ, MONO_USER=USER, MONO_HOME=UHOME))
     for _ in range(30):
         if http_ok("http://127.0.0.1:%d/health" % HERMES_PORT) or http_ok("http://127.0.0.1:%d/v1/models" % HERMES_PORT):
             return {"msg": "Hermes on at http://127.0.0.1:%d/v1" % HERMES_PORT}

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.6 (2026-12-10)
+
+- Terminal tab fix: Ubuntu's ttyd package starts its own password-login terminal on port 7681, which the tab was showing. MONOLITH's terminal moves to 7682 and the package's own service is switched off.
+
 ## 3.5 (2026-12-10)
 
 - **`monolith engine build`** rebuilds the brain engine (llama.cpp) for every graphics card in the machine. The engine is compiled for the cards present at install time, so a card added later (a V100 next to an RTX 3050) needs this, or the engine cannot use it. It picks a CUDA 12 toolkit when a V100 is in (CUDA 13 cannot build for Volta) and keeps the old build until the new one works. `monolith engine status` shows what it was built for.

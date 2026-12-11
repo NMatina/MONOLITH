@@ -2,7 +2,7 @@
 # MONOLITH terminal: a real shell in the dashboard's Terminal tab (ttyd). Listens on this computer only.
 T=$(command -v ttyd || echo /usr/local/bin/ttyd)
 cd "$HOME" || exit 1
-exec "$T" -W -i lo -p "${MONOLITH_TERM_PORT:-7681}" \
+exec "$T" -W -i lo -p "${MONOLITH_TERM_PORT:-7682}" \
     -t fontSize=15 -t disableLeaveAlert=true -t titleFixed=MONOLITH \
     -t 'theme={"background":"#0d1117","foreground":"#e6edf3","cursor":"#58d6ff","selectionBackground":"#264f78"}' \
     bash -l

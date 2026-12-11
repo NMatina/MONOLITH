@@ -10,8 +10,12 @@ if ! command -v ttyd >/dev/null && [ ! -x /usr/local/bin/ttyd ]; then
     }
 fi
 command -v ttyd >/dev/null || [ -x /usr/local/bin/ttyd ] || { echo "could not install ttyd"; exit 1; }
+# Ubuntu's ttyd package starts its own password-login terminal (ttyd.service); MONOLITH does not use it
+if systemctl list-unit-files ttyd.service >/dev/null 2>&1 && systemctl cat ttyd.service >/dev/null 2>&1; then
+    systemctl disable --now ttyd.service >/dev/null 2>&1 || true
+fi
 [ -f /etc/systemd/system/monolith-term.service ] || { echo "monolith-term.service is not installed yet"; exit 1; }
 systemctl daemon-reload
 systemctl enable monolith-term >/dev/null 2>&1
 systemctl restart monolith-term
-echo "terminal on http://127.0.0.1:${MONOLITH_TERM_PORT:-7681}"
+echo "terminal on http://127.0.0.1:${MONOLITH_TERM_PORT:-7682}"

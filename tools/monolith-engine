@@ -14,7 +14,7 @@ built() { cat "$MARK" 2>/dev/null || echo unknown; }
 pick_nvcc() {   # the newest CUDA 12 toolkit when a Volta card is in; otherwise whatever nvcc there is
     local want70=$1 c
     if [ "$want70" = 1 ]; then
-        for c in $(ls -d /usr/local/cuda-12* 2>/dev/null | sort -V -r); do
+        for c in $(printf '%s\n' /usr/local/cuda-12* | sort -V -r); do
             [ -x "$c/bin/nvcc" ] && { echo "$c/bin/nvcc"; return; }
         done
     fi

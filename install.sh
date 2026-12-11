@@ -419,6 +419,8 @@ else
     ok "http://monolith opens the dashboard"
 fi
 
+sudo "$PREFIX/tools/monolith-term-setup" >/dev/null 2>&1 && ok "terminal in the dashboard (Terminal tab)" || warn "no terminal tab (ttyd did not install)"
+
 # ---------------------------------------------------------------- 7b. add-ons
 if [ "${WANT_ADDONS:-1}" = 1 ]; then
     say "Add-ons"

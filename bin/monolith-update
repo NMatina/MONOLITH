@@ -115,6 +115,8 @@ deploy() {
     for u in monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor monolith-harness; do
         systemctl is-enabled -q "$u" 2>/dev/null && systemctl restart "$u"
     done
+    # the dashboard's Terminal tab (new in 3.4): installs ttyd the first time
+    [ -x "$PREFIX/tools/monolith-term-setup" ] && "$PREFIX/tools/monolith-term-setup" >>"$LOG" 2>&1 || true
     if ! cmp -s "$PREFIX/bin/monolith-brain" "$PREFIX/bin.old/monolith-brain" 2>/dev/null; then systemctl restart monolith-brain; fi
 }
 

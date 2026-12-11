@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Make sure ttyd is installed and the MONOLITH terminal service runs. Root only; safe to run again.
+set -u
+[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+if ! command -v ttyd >/dev/null && [ ! -x /usr/local/bin/ttyd ]; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y ttyd >/dev/null 2>&1 || {
+        case "$(uname -m)" in x86_64) a=x86_64;; aarch64) a=aarch64;; *) a=$(uname -m);; esac
+        curl -fsSL -o /usr/local/bin/ttyd.new "https://github.com/tsl0922/ttyd/releases/latest/download/ttyd.$a" \
+            && chmod 755 /usr/local/bin/ttyd.new && mv /usr/local/bin/ttyd.new /usr/local/bin/ttyd
+    }
+fi
+command -v ttyd >/dev/null || [ -x /usr/local/bin/ttyd ] || { echo "could not install ttyd"; exit 1; }
+[ -f /etc/systemd/system/monolith-term.service ] || { echo "monolith-term.service is not installed yet"; exit 1; }
+systemctl daemon-reload
+systemctl enable monolith-term >/dev/null 2>&1
+systemctl restart monolith-term
+echo "terminal on http://127.0.0.1:${MONOLITH_TERM_PORT:-7681}"

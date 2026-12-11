@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 3.3 · 2026-12-10"
-RELEASE = "3.3"
+VERSION = "MONOLITH 3.4 · 2026-12-10"
+RELEASE = "3.4"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -2146,7 +2146,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 3.3">3.3</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 3.4">3.4</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2165,6 +2165,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 <div class=tab data-t=add onclick="tab('add')">🧩 Add-ons</div>
 <div class=tab data-t=logs onclick="tab('logs')">📜 Logs <span id=logbadge class=bad></span></div>
 <div class=tab data-t=models onclick="tab('models')">🧬 Models</div>
+<div class=tab data-t=term onclick="tab('term')">⌨ Terminal</div>
 </div>
 <div class=mini id=mini><span class=mgrip id=mgrip title="drag to move the music player (double-click: back to the corner)"></span><button onclick="muPrev()" title="previous">⏮</button><button id=mu-pp onclick="muToggle()" title="play / pause">▶</button><button onclick="muNext()" title="next">⏭</button><button id=mu-mute onclick="muMute()" title="mute">🔊</button>
 <canvas id=mu-eqc title="drag to move · double-click to open Music"></canvas><div class=mt onclick="tab('music')" title="open Music"><b id=mu-t>🎵 press ▶ for music</b><span id=mu-s>MONOLITH Synth · classical · free</span></div></div>
@@ -2304,6 +2305,10 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=nb-bot><div class=nb-pct><span id=nb-pct>00</span><small>%</small></div><div class=nb-barw><div class=nb-lab><span id=nb-stage>INITIALIZING</span><span id=nb-eta></span></div><div class=nb-bar><i id=nb-fill></i><b id=nb-tick></b></div>
 <div class=nb-seg id=nb-seg></div></div><button class=nb-hide onclick="NB.hide()">HIDE ▸</button></div>
 <div id=nb-done>LINK ESTABLISHED</div></div></div><div class=svcdown id=sd-ai><div><div class=sdi>🤖</div><b>The chat is not answering yet</b><p>The chat app you picked in the Harness tab (DeepSeek Harness or Open WebUI) is stopped or still starting. Right after switching, give it about 30 seconds; this page loads by itself as soon as it answers.</p><button onclick="tab('harness')">🛠 Harness tab</button> <button onclick="svcRetry('ai')">↻ Try again</button></div></div><iframe id=f-ai data-src="http://localhost:8080" allow="clipboard-read; clipboard-write; microphone; camera"></iframe></div>
+<div class=pane id=pane-term><div style="display:flex;flex-direction:column;height:calc(100vh - 150px);padding:10px 14px;gap:6px">
+<div class=g style="font-size:.85em">A real terminal on this computer (you, not root). Paste commands here; <code>sudo</code> asks for your password as usual. Only reachable from this computer.</div>
+<iframe id=f-term title="terminal" style="flex:1;width:100%;border:1px solid #30363d;border-radius:8px;background:#0d1117"></iframe>
+<div class=g id=term-note style="display:none">The terminal is not running. Update MONOLITH (it installs it), or: <code>sudo /opt/monolith/tools/monolith-term-setup</code></div></div></div>
 <div class=pane id=pane-models><div class=mdl-wrap>
 <div class=mdl-head><b>🧬 MODELS</b><span class=g id=mdl-sub>looking…</span>
 <input id=mdl-q placeholder="filter installed…" oninput=mdlRender()>
@@ -2319,7 +2324,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">3.3</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">3.4</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2760,7 +2765,7 @@ function tab(t){if(t==='eng'){LIBSEC='eng';t='lib'}CUR=t;try{localStorage.setIte
 document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('act',x.dataset.t===t));
 document.querySelectorAll('.pane').forEach(x=>x.classList.toggle('act',x.id==='pane-'+t));
 const f=document.getElementById('f-'+t);if(f&&!f.src)f.src=f.dataset.src;if(t==='art')setTimeout(artLoad,0);if(t==='music')setTimeout(()=>{muLoadStations();muRenderEq();muUI()},0);
-if(t==='lib'){libSec(LIBSEC,true);libLoad()}if(t==='logs')loadLogs();if(t==='ai'&&window.NB&&NB&&document.getElementById('nb-chip').classList.contains('on'))NB.show();if(t==='harness'){hLoad();let hv='inst';try{hv=localStorage.getItem('mono-hview')||'inst'}catch(e){}hView(hv)}if(t==='bk')bkLoad();if(t==='neural'&&window.NN){if(!NN.loaded)nnLoad(false);NN.redraw=true;setTimeout(()=>{NN.redraw=true;if(NN.fitted)nnFit()},60)}if(t==='sys')nerd();if(t==='add')loadAdd();if(t==='dl'&&DL)renderDL(DL);if(t==='models')loadModels();history.replaceState(null,'','#'+t)}
+if(t==='term'){const f=document.getElementById('f-term');if(!f.dataset.on){f.dataset.on=1;const u=location.protocol+'//'+location.hostname+':7681/';fetch(u,{mode:'no-cors'}).then(()=>{f.src=u}).catch(()=>{document.getElementById('term-note').style.display='block'})}}if(t==='lib'){libSec(LIBSEC,true);libLoad()}if(t==='logs')loadLogs();if(t==='ai'&&window.NB&&NB&&document.getElementById('nb-chip').classList.contains('on'))NB.show();if(t==='harness'){hLoad();let hv='inst';try{hv=localStorage.getItem('mono-hview')||'inst'}catch(e){}hView(hv)}if(t==='bk')bkLoad();if(t==='neural'&&window.NN){if(!NN.loaded)nnLoad(false);NN.redraw=true;setTimeout(()=>{NN.redraw=true;if(NN.fitted)nnFit()},60)}if(t==='sys')nerd();if(t==='add')loadAdd();if(t==='dl'&&DL)renderDL(DL);if(t==='models')loadModels();history.replaceState(null,'','#'+t)}
 var LOGBUF=[],LOGPAGE=0,LOGMORE=false,LOGSIG='',LOGBUSY=false;
 async function loadLogs(){try{const all=document.getElementById('allold').checked;LOGS=await fetch('/logs'+(all?'?all=1':'')).then(r=>r.json());let g='',h='';
 for(const l of LOGS){if(l.group!==g){g=l.group;h+=`<div class=lgrp>${esc(g)}</div>`}
@@ -2853,7 +2858,7 @@ document.querySelectorAll('.spark').forEach(c=>{const it=its.find(i=>i.key===c.d
 document.querySelectorAll('.pmap').forEach(c=>{const it=its.find(i=>i.key===c.dataset.k);pmap(c,it&&it.map,c.dataset.c)});
 stacked(document.getElementById('c-total'),its,d.total_hist)}
 
-try{tab(['ai','harness','lib','eng','art','music','neural','dash','sys','bk','dl','add','logs'].includes(T0)?T0:'ai');}catch(e){console.error(e)}
+try{tab(['ai','harness','lib','eng','art','music','neural','dash','sys','bk','dl','add','logs','models','term'].includes(T0)?T0:'ai');}catch(e){console.error(e)}
 
 var ADD=null,OPENSET={},ARM={};
 async function loadAdd(){try{ADD=await fetch('/addons').then(r=>r.json());renderAdd()}catch(e){}}

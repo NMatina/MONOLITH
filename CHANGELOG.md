@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.4 (2026-12-10)
+
+- **⌨ Terminal tab**: a real shell in the dashboard (ttyd), running as you, reachable only from this computer. Paste commands straight into MONOLITH; `sudo` asks for your password as usual. The update installs ttyd the first time.
+- Opening `#models` or `#term` in the address bar now lands on that tab.
+
 ## 3.3 (2026-12-10)
 
 - **Add-ons**, on by default, with switches in the Harness tab (ADD-ONS) and `monolith addons`:

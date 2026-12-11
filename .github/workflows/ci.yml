@@ -13,7 +13,7 @@ jobs:
       - name: Python lint (errors only)
         run: pipx run ruff check --select F .
       - name: Shell scripts
-        run: shellcheck -S warning install.sh uninstall.sh purge.sh bin/monolith bin/monolith-brain bin/monolith-deploy bin/monolith-update tools/downloads tools/kiwix-get tools/kiwix-promote tools/kiwix-resume tools/kiwix-status
+        run: shellcheck bin/monolith-term tools/monolith-term-setup && shellcheck -S warning install.sh uninstall.sh purge.sh bin/monolith bin/monolith-brain bin/monolith-deploy bin/monolith-update tools/downloads tools/kiwix-get tools/kiwix-promote tools/kiwix-resume tools/kiwix-status
       - name: Dashboard JavaScript parses
         run: |
           node -e "new Function(require('fs').readFileSync('dashboard/ui/mono-dock.js','utf8'))"

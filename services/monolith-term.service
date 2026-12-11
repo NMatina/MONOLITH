@@ -1,0 +1,15 @@
+[Unit]
+Description=MONOLITH terminal (the dashboard's Terminal tab, this computer only)
+After=network.target
+
+[Service]
+User=@USER@
+Environment=HOME=@HOME@
+Environment=TERM=xterm-256color
+WorkingDirectory=@HOME@
+ExecStart=@PREFIX@/bin/monolith-term
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

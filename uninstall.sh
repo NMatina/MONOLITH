@@ -4,7 +4,7 @@ set -euo pipefail
 [ "$(id -u)" -ne 0 ] || { echo "Run as your normal user, not with sudo."; exit 1; }
 read -r -p "Remove MONOLITH's services and /opt/monolith? Your data stays. [y/N] " a
 [ "$a" = y ] || [ "$a" = Y ] || exit 0
-for u in monolith-selfdev-night.timer monolith-repos.timer monolith-update.timer monolith-hermes monolith-harness monolith-brain monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor; do
+for u in monolith-selfdev-night.timer monolith-repos.timer monolith-update.timer monolith-term monolith-hermes monolith-harness monolith-brain monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor; do
     sudo systemctl disable --now "$u" 2>/dev/null || true
 done
 systemctl --user disable --now hey-monolith monolith-bootcheck 2>/dev/null || true

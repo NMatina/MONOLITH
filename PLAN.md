@@ -1,6 +1,6 @@
 # MONOLITH plan (living document, updated as we go)
 
-Last update: 2026-12-10, 21:20 Pacific (MONOLITH 3.9)
+Last update: 2026-12-10, 21:45 Pacific (MONOLITH 4.1)
 
 ## Rules
 - Download nothing below **8-bit**. Run nothing below **6-bit**. (Enforced by MONOLITH 3.2+, `~/.config/monolith/model-rules.json`.)
@@ -47,6 +47,11 @@ Space: NVMe ~387 GB free minus ~115 GB still coming = ~270 GB left. SLOW 272 GB 
 5. Check the Models tab: HIGH should say "all on GPU".
 6. Benchmarks to run: llama.cpp vs Strata (a Reddit user reports Qwen4 Q8 at ~180 tok/s on Strata with V100 16+32 GB); experts k=8 vs k=16 (`override-kv qwen4exp.expert_used_count=int:16`); `MONOLITH_ENGRAM_CPU=1` (n-gram table in RAM, more VRAM for context).
 7. Switch on Hermes (Harness tab, ADD-ONS), then `hermes pm install chromium` for its browser tools.
+
+## Memory (the "brain" database)
+- Supabase on 127.0.0.1:8000 holds the memories (facts, rules, links). Reached by every harness through **monolith-memory** on 127.0.0.1:8834 (4.0): `/search`, `/boot`, `/recent`, `POST /remember`, `POST /forget`; MCP via `monolith-memory mcp`.
+- Skill `monolith-memory` installed in ~/.dsh/skills and ~/.agents/skills; Hermes gets it at the first update after Hermes is switched on.
+- The key lives in ~/.config/monolith/memory.json (copied from Open WebUI's monolith_brain tool), so memory works whatever the chat app is.
 
 ## Harnesses
 - Open WebUI, DeepSeek Harness (DSH), Hermes (add-on, needs 64K context), MONOLITH agent.

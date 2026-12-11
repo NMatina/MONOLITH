@@ -1,0 +1,255 @@
+#!/usr/bin/python3 -I
+"""MONOLITH add-ons: private web search (SearXNG) and the Hermes agent (Nous Research).
+
+  monolith-addons state                  what is installed and running (JSON)
+  monolith-addons searxng on|off         private web search on 127.0.0.1:8888 (Docker)
+  monolith-addons hermes on|off          Hermes agent on 127.0.0.1:8642, running on your brain
+  monolith-addons hermes update          update Hermes to its latest release
+
+Runs as root (Docker and the service need it); Hermes itself is installed and runs as the MONOLITH user.
+Both use only this computer: SearXNG asks search engines for you, Hermes thinks with your own brain.
+"""
+import json, os, pwd, re, secrets, shutil, subprocess, sys, time, urllib.request
+
+CONF = os.environ.get("MONOLITH_CONF", "/etc/monolith/monolith.conf")
+
+
+def conf():
+    out = {}
+    try:
+        for line in open(CONF, encoding="utf-8"):
+            m = re.match(r'\s*([A-Z_][A-Z0-9_]*)=(.*)$', line)
+            if m:
+                out[m.group(1)] = m.group(2).strip().strip('"')
+    except OSError:
+        pass
+    return out
+
+
+C = conf()
+USER = os.environ.get("MONO_USER") or C.get("MONO_USER") or os.environ.get("SUDO_USER") or pwd.getpwuid(os.getuid()).pw_name
+UHOME = os.environ.get("MONO_HOME") or pwd.getpwnam(USER).pw_dir
+CFG = os.path.join(UHOME, ".config", "monolith")
+SETTINGS = os.path.join(CFG, "addons.json")
+SX_DIR = os.path.join(CFG, "searxng")
+SX_NAME, SX_PORT, SX_IMAGE = "monolith-searxng", 8888, "searxng/searxng:latest"
+SX_URL = "http://127.0.0.1:%d" % SX_PORT
+HERMES = os.path.join(UHOME, ".local", "bin", "hermes")
+HERMES_HOME = os.path.join(UHOME, ".hermes")
+HERMES_PORT = 8642
+UNIT = "/etc/systemd/system/monolith-hermes.service"
+INSTALLER = "https://hermes-agent.nousresearch.com/install.sh"
+
+
+def run(cmd, user=False, check=False, timeout=1800, **kw):
+    if user and os.geteuid() == 0 and USER != "root":
+        cmd = ["runuser", "-u", USER, "--"] + cmd
+    env = dict(os.environ, HOME=UHOME, PATH="%s/.local/bin:/usr/local/bin:/usr/bin:/bin" % UHOME) if user else None
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, **kw)
+    if check and r.returncode:
+        sys.exit("%s failed: %s" % (" ".join(cmd[:4]), (r.stderr or r.stdout).strip()[-400:]))
+    return r
+
+
+def settings():
+    try:
+        return json.load(open(SETTINGS))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(**kw):
+    s = settings()
+    s.update(kw)
+    os.makedirs(CFG, exist_ok=True)
+    with open(SETTINGS, "w") as f:
+        json.dump(s, f, indent=1)
+    chown(SETTINGS)
+
+
+def chown(path):
+    if os.geteuid() == 0:
+        pw = pwd.getpwnam(USER)
+        os.chown(path, pw.pw_uid, pw.pw_gid)
+
+
+def http_ok(url, timeout=4):
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status < 500
+    except Exception:
+        return False
+
+
+def docker():
+    return shutil.which("docker")
+
+
+# ------------------------------------------------------------------ SearXNG
+SX_SETTINGS = """# written by MONOLITH. SearXNG reads this when it starts.
+use_default_settings: true
+general:
+  instance_name: "MONOLITH search"
+server:
+  secret_key: "%s"
+  limiter: false
+  image_proxy: false
+search:
+  safe_search: 0
+  formats:
+    - html
+    - json
+"""
+
+
+def searxng_running():
+    return http_ok(SX_URL + "/search?q=monolith&format=json", timeout=8)
+
+
+def searxng(on):
+    if not docker():
+        sys.exit("Docker is not installed, and SearXNG runs in Docker")
+    run(["docker", "rm", "-f", SX_NAME])
+    if not on:
+        save_settings(searxng=False)
+        hermes_env(SEARXNG_URL=None)
+        return {"msg": "web search off"}
+    os.makedirs(SX_DIR, exist_ok=True)
+    path = os.path.join(SX_DIR, "settings.yml")
+    if not os.path.exists(path):
+        with open(path, "w") as f:
+            f.write(SX_SETTINGS % secrets.token_hex(32))
+    run(["docker", "pull", "-q", SX_IMAGE], timeout=900)
+    run(["docker", "run", "-d", "--name", SX_NAME, "--restart", "unless-stopped",
+         "-p", "127.0.0.1:%d:8080" % SX_PORT, "-v", "%s:/etc/searxng:rw" % SX_DIR,
+         "-e", "SEARXNG_BASE_URL=%s/" % SX_URL, "-e", "GRANIAN_HOST=0.0.0.0", SX_IMAGE], check=True)
+    for _ in range(40):
+        if searxng_running():
+            break
+        time.sleep(3)
+    else:
+        return {"msg": "SearXNG started but does not answer yet; give it a minute"}
+    save_settings(searxng=True)
+    hermes_env(SEARXNG_URL=SX_URL)
+    return {"msg": "web search on at %s" % SX_URL}
+
+
+# ------------------------------------------------------------------ Hermes
+def hermes_env(**kw):
+    """Set (or remove, with None) lines in ~/.hermes/.env. Only touches Hermes when it is installed."""
+    if not os.path.isdir(HERMES_HOME):
+        return
+    path = os.path.join(HERMES_HOME, ".env")
+    lines = open(path).read().splitlines() if os.path.exists(path) else []
+    for k, v in kw.items():
+        lines = [l for l in lines if not l.startswith(k + "=")]
+        if v is not None:
+            lines.append("%s=%s" % (k, v))
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    os.chmod(path, 0o600)
+    chown(path)
+
+
+def hermes_key():
+    try:
+        for l in open(os.path.join(HERMES_HOME, ".env")):
+            if l.startswith("API_SERVER_KEY="):
+                return l.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def brain_url():
+    env = {}
+    try:
+        for line in open(os.path.join(CFG, "monolith.env")):
+            m = re.match(r'\s*(?:export\s+)?([A-Z_]+)=(.*)$', line)
+            if m:
+                env[m.group(1)] = m.group(2).strip().strip('"')
+    except OSError:
+        pass
+    return "http://127.0.0.1:%s/v1" % (env.get("MONOLITH_PORT") or "18080"), env.get("MONOLITH_ALIAS") or "qwen4"
+
+
+def hermes(on):
+    if not on:
+        run(["systemctl", "disable", "--now", "monolith-hermes"])
+        save_settings(hermes=False)
+        return {"msg": "Hermes stopped (still installed; switch it on again any time)"}
+    if not os.path.exists(HERMES):
+        # the official installer, without the browser, desktop app or its own background service
+        r = run(["bash", "-c", "curl -fsSL %s | bash -s -- --non-interactive --skip-browser --skip-computer-use "
+                 "--no-gateway-service" % INSTALLER], user=True, timeout=3600)
+        if not os.path.exists(HERMES):
+            sys.exit("Hermes did not install: %s" % (r.stderr or r.stdout).strip()[-600:])
+    url, alias = brain_url()
+    for k, v in (("model.provider", "custom"), ("model.base_url", url), ("model.default", alias),
+                 ("web.search_backend", "searxng" if settings().get("searxng") else "")):
+        run([HERMES, "config", "set", k, v], user=True, check=True, timeout=120)
+    hermes_env(API_SERVER_ENABLED="true", API_SERVER_KEY=hermes_key() or secrets.token_hex(24),
+               API_SERVER_HOST="127.0.0.1", API_SERVER_PORT=str(HERMES_PORT), HERMES_API_TIMEOUT="1800",
+               SEARXNG_URL=SX_URL if settings().get("searxng") else None)
+    with open(UNIT, "w") as f:
+        f.write("""[Unit]
+Description=MONOLITH Hermes agent (Nous Research), thinking with the MONOLITH brain
+After=network-online.target monolith-brain.service
+Wants=monolith-brain.service
+
+[Service]
+User=%s
+Environment=HOME=%s
+Environment=PATH=%s/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%s
+ExecStart=%s gateway run
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+""" % (USER, UHOME, UHOME, UHOME, HERMES))
+    run(["systemctl", "daemon-reload"])
+    run(["systemctl", "enable", "monolith-hermes"])
+    run(["systemctl", "restart", "monolith-hermes"])
+    save_settings(hermes=True)
+    for _ in range(30):
+        if http_ok("http://127.0.0.1:%d/health" % HERMES_PORT) or http_ok("http://127.0.0.1:%d/v1/models" % HERMES_PORT):
+            return {"msg": "Hermes on at http://127.0.0.1:%d/v1" % HERMES_PORT}
+        time.sleep(2)
+    return {"msg": "Hermes is starting (see: journalctl -u monolith-hermes)"}
+
+
+def hermes_update():
+    if not os.path.exists(HERMES):
+        sys.exit("Hermes is not installed")
+    r = run([HERMES, "update"], user=True, timeout=3600)
+    run(["systemctl", "restart", "monolith-hermes"])
+    return {"msg": "Hermes updated" if r.returncode == 0 else "update failed: " + (r.stderr or r.stdout).strip()[-300:]}
+
+
+def state():
+    s = settings()
+    sx = {"on": bool(s.get("searxng")), "running": searxng_running(), "url": SX_URL}
+    active = run(["systemctl", "is-active", "monolith-hermes"]).stdout.strip() == "active"
+    he = {"on": bool(s.get("hermes")), "installed": os.path.exists(HERMES), "running": active,
+          "url": "http://127.0.0.1:%d/v1" % HERMES_PORT, "key": hermes_key()}
+    return {"searxng": sx, "hermes": he, "docker": bool(docker())}
+
+
+def main(a):
+    if not a or a[0] == "state":
+        out = state()
+    elif a[0] == "searxng" and len(a) == 2 and a[1] in ("on", "off"):
+        out = searxng(a[1] == "on")
+    elif a[0] == "hermes" and len(a) == 2 and a[1] in ("on", "off"):
+        out = hermes(a[1] == "on")
+    elif a[0] == "hermes" and a[1:] == ["update"]:
+        out = hermes_update()
+    else:
+        sys.exit(__doc__)
+    print(json.dumps(out, indent=1))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

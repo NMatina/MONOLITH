@@ -291,7 +291,7 @@ def write_preset():
     lines = ["; written by monolith-models from slots.json. Edit the slots in the dashboard Models tab.",
              "version = 1", "", "[*]", "jinja = true",
              *(["ctx-size = %s" % e["MONOLITH_CTX"]] if (e.get("MONOLITH_CTX") or "").isdigit() else
-               ["fit = on", "fit-ctx = %s" % (e.get("MONOLITH_CTX_MIN") or 16384)]),
+               ["fit = on", "fit-ctx = %s" % (e.get("MONOLITH_CTX_MIN") or 65536)]),
              "threads = %s" % (e.get("MONOLITH_THREADS") or max(4, min(16, hw["cores"]))),
              "cache-type-k = q8_0", "cache-type-v = q8_0", "cache-reuse = 256", "stop-timeout = 20", ""]
     for k in ALL_SLOTS:

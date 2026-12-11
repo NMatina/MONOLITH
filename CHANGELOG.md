@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.3 (2026-12-10)
+
+- **Add-ons**, on by default, with switches in the Harness tab (ADD-ONS) and `monolith addons`:
+  - **Private web search (SearXNG)** on 127.0.0.1:8888, in Docker. The MONOLITH agent searches through it (DuckDuckGo when it is off), and so does Hermes.
+  - **Hermes agent** (Nous Research): tools, memory and skills, thinking with your own brain. Runs as the `monolith-hermes` service with its OpenAI-style API on 127.0.0.1:8642, so Open WebUI can use it as a model.
+  - The Harness tab shows the two Open WebUI settings to paste (web search URL, Hermes connection and key).
+- `./install.sh --no-addons` skips both.
+- The brain now always tries for at least 64K context (it was 16K): Hermes refuses to run with less. Models that cannot hold that much get their own maximum.
+
 ## 3.2 (2026-12-10)
 
 - **Quality floor.** Nothing below 8-bit is downloaded and nothing below 6-bit goes in a slot. The Library hides smaller sizes, `monolith models download` and slot changes refuse them, and installed models below the floor are marked. Change the limits in `~/.config/monolith/model-rules.json` (`{"min_download_bits": 8, "min_run_bits": 6}`).

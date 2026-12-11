@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 3.2 · 2026-12-10"
-RELEASE = "3.2"
+VERSION = "MONOLITH 3.3 · 2026-12-10"
+RELEASE = "3.3"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -119,6 +119,27 @@ def models_act(body):
         _TTL.pop("models_state", None)
         return {"msg": r.get("error") or r.get("msg")}
     return {"msg": "unknown action"}
+
+
+ADDONS_TOOL = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "tools", "monolith-addons")
+ADDONS_LOCK = threading.Lock()
+
+
+def addons_call(*args, timeout=60):
+    """The add-ons manager runs as root (Docker, services); it installs and runs Hermes as the MONOLITH user."""
+    cmd = [ADDONS_TOOL, *args] if os.geteuid() == 0 else ["sudo", "-n", ADDONS_TOOL, *args]
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout,
+                           env={**os.environ, "MONO_USER": USER, "MONO_HOME": HOME})
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"error": str(e), "msg": "add-ons: %s" % e}
+    if r.returncode:
+        err = (r.stderr or r.stdout).strip().splitlines()
+        return {"error": err[-1] if err else "failed", "msg": err[-1] if err else "failed"}
+    try:
+        return json.loads(r.stdout or "{}")
+    except ValueError:
+        return {"error": "no answer"}
 
 
 def harness_state():
@@ -1899,7 +1920,7 @@ body>.mini,#mini{position:fixed!important;left:0;top:0;right:auto!important;bott
 .hupd{display:flex;gap:.7em;align-items:center;flex-wrap:wrap;padding:.5em .8em;border:1px solid #30363d;border-radius:8px}.hupd b{color:#8b949e;letter-spacing:.12em}.hupd.ready{border-color:#3fb950;background:rgba(63,185,80,.08);box-shadow:0 0 12px rgba(63,185,80,.25)}.hupd.ready b{color:#3fb950}.hupd button{background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:.3em .8em;cursor:pointer}.hupd .upgo{background:#238636;border-color:#2ea043;font-weight:bold}
 .upbox{display:flex;gap:.7em;align-items:center;flex-wrap:wrap;margin:.6em 0 1em;padding:.7em .9em;border:1px solid #1f6feb;border-radius:8px;background:rgba(31,111,235,.08)}.upbox b{color:#58d6ff;letter-spacing:.12em}.upbox button{background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:.35em .9em;cursor:pointer}.upbox .upgo{background:#238636;border-color:#2ea043;font-weight:bold}.upbox ul{margin:.3em 0 0;padding-left:1.2em}
 .relb.upd{box-shadow:0 0 0 2px #3fb950,0 0 10px #3fb950}.relb.upd::after{content:" ⬆";color:#3fb950}
-.hchat{display:flex;gap:.7em;align-items:center;flex-wrap:wrap;padding:.6em .8em;border:1px solid #1f6feb;border-radius:8px;background:rgba(31,111,235,.08)}.hchat b{color:#58d6ff;letter-spacing:.12em}.hchat button{background:#161b22;border:1px solid #30363d;color:#8b949e;border-radius:6px;padding:.4em 1em;cursor:pointer;font-weight:bold}.hchat button.act{color:#fff;border-color:#3fb950;background:rgba(63,185,80,.18);box-shadow:0 0 10px rgba(63,185,80,.3)}
+.hchat{display:flex;gap:.7em;align-items:center;flex-wrap:wrap;padding:.6em .8em;border:1px solid #1f6feb;border-radius:8px;background:rgba(31,111,235,.08)}.hchat b{color:#58d6ff;letter-spacing:.12em}.hchat button{background:#161b22;border:1px solid #30363d;color:#8b949e;border-radius:6px;padding:.4em 1em;cursor:pointer;font-weight:bold}.hchat button.busy{opacity:.6;animation:mpulse 1.2s infinite}.hchat button.act{color:#fff;border-color:#3fb950;background:rgba(63,185,80,.18);box-shadow:0 0 10px rgba(63,185,80,.3)}
 .hsw{display:inline-flex;gap:0}.hsw button{background:#161b22;border:1px solid #30363d;color:#8b949e;padding:.3em .9em;cursor:pointer}.hsw button:first-child{border-radius:6px 0 0 6px}.hsw button:last-child{border-radius:0 6px 6px 0}.hsw button.act{color:#e6edf3;border-color:#58d6ff;background:rgba(88,214,255,.12)}
 .hcost{padding:.5em .8em;border:1px solid #30363d;border-radius:8px;background:rgba(88,214,255,.05)}.hcost .bar{height:8px;background:#21262d;border-radius:4px;overflow:hidden;margin-top:.4em}.hcost .bar i{display:block;height:100%;background:linear-gradient(90deg,#58d6ff,#a371f7)}
 .hbar{display:flex;gap:.6em;align-items:center;flex-wrap:wrap}.hbar input{flex:1 1 22em;background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:.45em .7em}.hbar select{background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:.4em}
@@ -2125,7 +2146,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 3.2">3.2</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 3.3">3.3</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2220,6 +2241,11 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <button onclick="window.open('/harness/open','_blank')">Open DSH ↗</button></div>
 <div class=hchat><b>CHAT APP</b><span class=g>the 🤖 MONOLITH tab shows one, the other is stopped:</span>
 <button id=hc-dsh onclick="hChat('dsh')">🐋 DeepSeek Harness</button><button id=hc-openwebui onclick="hChat('openwebui')">💬 Open WebUI</button><span class=g id=hc-note></span></div>
+<div class=hchat id=haddons style="margin-top:.5em;border-color:#a371f7;background:rgba(163,113,247,.07)"><b style="color:#d2a8ff">ADD-ONS</b>
+<button id=ha-searxng onclick="haSet('searxng')" title="Private web search for the agent, Hermes and Open WebUI">🔎 Web search (SearXNG)</button>
+<button id=ha-hermes onclick="haSet('hermes')" title="Nous Research's agent: tools, memory, skills, on your own brain">⚕ Hermes agent</button>
+<span class=g id=ha-note>checking…</span></div>
+<div id=ha-help class=g style="display:none;margin:.4em .2em 0;font-size:.85em;line-height:1.5"></div>
 <div class=hupd id=hupd><b id=hu-t>HARNESS UPDATES</b><span id=hu-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=hu-night style="flex:none;width:auto" onchange="huNight(this.checked)"> Update the harness every night</label>
 <button onclick="huCheck()">⟳ Check</button><button id=hu-go class=upgo style="display:none" onclick="huGo()">⬆ Update harness</button><div id=hu-list class=g style="flex-basis:100%"></div></div>
@@ -2293,7 +2319,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">3.2</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">3.3</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2353,7 +2379,7 @@ var HSTATE=null,HS={page:0,cat:'',items:[],t:0,busy:false},HJOB=0;
 function hView(v){for(const k of ['inst','store']){document.getElementById('h-'+k).style.display=k===v?'flex':'none';document.getElementById('hv-'+k).classList.toggle('act',k===v)}
 try{localStorage.setItem('mono-hview',v)}catch(e){}if(v==='store'&&!HS.items.length)hStore(true)}
 function hTok(n){return n==null?'?':n>=1000?(n/1000).toFixed(1)+'K':String(n)}
-async function hLoad(){const el=document.getElementById('h-list');try{const s=await fetch('/harness/state').then(r=>r.json());HSTATE=s;
+async function hLoad(){haLoad();const el=document.getElementById('h-list');try{const s=await fetch('/harness/state').then(r=>r.json());HSTATE=s;
 document.getElementById('h-on').checked=!!s.enabled;
 for(const k of ['dsh','openwebui'])document.getElementById('hc-'+k).classList.toggle('act',s.chat===k);
 {const u=s.updates,g=s.upgrade||{},box=document.getElementById('hupd'),ready=!!(u&&u.ready)&&g.state!=='updating';box.classList.toggle('ready',ready);
@@ -2371,6 +2397,17 @@ document.getElementById('h-cost').innerHTML=`<b>DSH sends ${s.overhead?'':'about
 const j=s.job;if(j&&j.status==='running'&&Date.now()/1000-j.at<900){document.getElementById('h-sub').textContent+=' · '+j.action+'ing '+j.name+'…';clearTimeout(HJOB);HJOB=setTimeout(hLoad,3000)}
 el.innerHTML=s.plugins.map(p=>`<label style="display:flex;gap:.8em;align-items:flex-start;padding:.7em .4em;border-bottom:1px solid #ffffff14;cursor:pointer"><input type=checkbox style="flex:none;width:auto;margin-top:.25em" ${p.on?'checked':''} onchange="hSet('${jq(p.id)}',this.checked)"><span style="flex:1"><b>${esc(p.title)}</b> <span class=g>${esc(p.version||'')}</span>${p.installed?'':' <span class=bad>(not installed)</span>'}${p.model_route?' <span class=g>· required for the local model</span>':''}${p.extra?' <span class="hb info">added from the store</span>':''}<br><span class=g>${esc(p.why)}</span></span><span class=g style="flex:none;text-align:right;min-width:8em">${p.cost==null?'cost measured<br>after first chat':(p.cost?'≈'+hTok(p.cost)+' tokens':'0 tokens')+'<br>per message'}${p.extra?`<br><button style="margin-top:.3em" onclick="event.preventDefault();hExt({action:'remove',name:'${jq(p.name)}'})">Remove</button>`:''}</span></label>`).join('')}
 catch(e){el.textContent='could not read the harness state: '+e}}
+var HA=null;
+async function haLoad(){try{HA=await fetch('/addons/state').then(r=>r.json())}catch(e){return}if(!HA||HA.error){document.getElementById('ha-note').textContent=HA&&HA.error||'';return}
+for(const k of ['searxng','hermes']){const b=document.getElementById('ha-'+k),a=HA[k]||{};b.classList.toggle('act',!!(a.on&&a.running));b.classList.remove('busy')}
+const sx=HA.searxng||{},he=HA.hermes||{};
+document.getElementById('ha-note').textContent=[sx.on?(sx.running?'search running':'search starting…'):'',he.on?(he.running?'Hermes running':'Hermes starting…'):'',HA.docker?'':'(web search needs Docker)'].filter(Boolean).join(' · ')||'both off';
+const h=[];if(sx.on)h.push(`<b>Open WebUI web search:</b> Admin Settings → Web Search → engine <code>searxng</code>, query URL <code>${sx.url}/search?q=&lt;query&gt;</code>`);
+if(he.on&&he.key)h.push(`<b>Hermes in Open WebUI:</b> Admin Settings → Connections → OpenAI → ➕ URL <code>${he.url}</code>, key <code>${esc(he.key)}</code>. It shows up as a model you can pick.`);
+const hb=document.getElementById('ha-help');hb.innerHTML=h.join('<br>');hb.style.display=h.length?'block':'none'}
+async function haSet(k){const a=(HA||{})[k]||{},on=!a.on;if(on&&k==='hermes'&&!a.installed&&!confirm('Install Hermes (Nous Research) now? It downloads about 1 GB and takes a few minutes. It thinks with your own brain.'))return;
+document.getElementById('ha-'+k).classList.add('busy');toast(on?'⏳ switching '+k+' on…':'switching '+k+' off…');
+const r=await fetch('/addons/set',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify({name:k,on})}).then(r=>r.json()).catch(e=>({msg:String(e)}));toast(r.msg||'done');haLoad()}
 async function hChat(which){if(HSTATE&&HSTATE.chat===which){toast('Already your chat app');return}
 const r=await fetch('/harness/chat',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify({which})}).then(r=>r.json());toast(r.msg);
 setTimeout(hLoad,1500);setTimeout(()=>{const fa=document.getElementById('f-ai');if(fa){fa.dataset.src=which==='dsh'?'/harness/open':'';}if(typeof go==='function')go()},4000)}
@@ -7289,6 +7326,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(neural_view(parse_qs(u.query).get("force", ["0"])[0] == "1"), default=str))
         if u.path == "/nerd":
             return self.send(json.dumps({**NERD, "gpu": GPU_NOW, "spawn": spawn_summary(), "now": time.time()}, default=str))
+        if u.path == "/addons/state":
+            return self.send(json.dumps(cached("addons", 5, lambda: addons_call("state", timeout=30))))
         if u.path == "/models/state":
             return self.send(json.dumps(models_state(), default=str))
         if u.path == "/models/library":
@@ -7382,6 +7421,14 @@ class H(BaseHTTPRequestHandler):
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
             return self.send(json.dumps({"msg": "Updating the harness… (about a minute)" if r.returncode == 0 else
                                          "an update is already running" if "already" in r.stderr else "could not start: " + r.stderr[-200:]}))
+        if u == "/addons/set":
+            name, on = str(body.get("name", "")), bool(body.get("on"))
+            if name not in ("searxng", "hermes"):
+                return self.send(json.dumps({"msg": "unknown add-on"}))
+            with ADDONS_LOCK:
+                r = addons_call(name, "on" if on else "off", timeout=3600)
+            _TTL.pop("addons", None)
+            return self.send(json.dumps({"msg": r.get("msg") or r.get("error") or "done"}))
         if u == "/models/act":
             return self.send(json.dumps(models_act(body)))
         if u == "/harness/chat":

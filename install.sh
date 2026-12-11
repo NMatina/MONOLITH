@@ -5,6 +5,7 @@
 #   ./install.sh            install or update
 #   ./install.sh --voice    also set up the "Hey MONOLITH" voice assistant
 #   ./install.sh --no-harness   skip the DSH coding harness (Node.js and plugins)
+#   ./install.sh --no-addons    skip the add-ons: private web search (SearXNG) and the Hermes agent
 #   ./install.sh --no-model     don't download a model (bring your own: edit ~/.config/monolith/monolith.env)
 #
 # On a fresh machine it builds the brain engine (llama.cpp, with CUDA when there is an NVIDIA card), picks the
@@ -24,11 +25,13 @@ CFG_DIR="$HOME/.config/monolith"
 CONF=/etc/monolith/monolith.conf
 WANT_VOICE=0
 WANT_HARNESS=1
+WANT_ADDONS=1
 WANT_MODEL=1
 for a in "$@"; do
     [ "$a" = --no-model ] && WANT_MODEL=0
     [ "$a" = --voice ] && WANT_VOICE=1
     [ "$a" = --no-harness ] && WANT_HARNESS=0
+    [ "$a" = --no-addons ] && WANT_ADDONS=0
 done
 
 say()  { printf '\n\033[1m== %s\033[0m\n' "$1"; }
@@ -263,6 +266,7 @@ sudo chown -R root:root "$PREFIX"; sudo chmod -R go-w "$PREFIX"
 sudo chmod 755 "$PREFIX"/bin/* "$PREFIX"/tools/* "$PREFIX"/selfdev/*.py "$PREFIX"/agent/*.py "$PREFIX"/dashboard/*.py "$PREFIX"/harness/monolith-harness "$PREFIX"/harness/dsh-want
 sudo install -o root -g root -m 755 "$ROOT/bin/monolith-deploy" /usr/local/sbin/monolith-deploy
 sudo install -o root -g root -m 755 "$ROOT/bin/monolith-update" /usr/local/sbin/monolith-update
+sudo ln -sf "$PREFIX/tools/monolith-addons" /usr/local/sbin/monolith-addons
 for t in downloads kiwix-get kiwix-progress kiwix-promote kiwix-resume kiwix-status monolith-backup-status monolith-models; do
     sudo ln -sfn "$PREFIX/tools/$t" "/usr/local/bin/$t"
 done
@@ -415,6 +419,20 @@ else
     ok "http://monolith opens the dashboard"
 fi
 
+# ---------------------------------------------------------------- 7b. add-ons
+if [ "${WANT_ADDONS:-1}" = 1 ]; then
+    say "Add-ons"
+    ADD="$PREFIX/tools/monolith-addons"
+    if command -v docker >/dev/null; then
+        sudo MONO_USER="$ME" MONO_HOME="$HOME" "$ADD" searxng on >/dev/null 2>&1 && ok "private web search (SearXNG) on 127.0.0.1:8888" \
+            || warn "web search did not start (try later: sudo monolith-addons searxng on)"
+    else
+        warn "no Docker, so no web search add-on (the agent keeps using DuckDuckGo)"
+    fi
+    sudo MONO_USER="$ME" MONO_HOME="$HOME" "$ADD" hermes on >/dev/null 2>&1 && ok "Hermes agent on 127.0.0.1:8642 (thinks with your brain)" \
+        || warn "Hermes did not install (try later in the Harness tab, ADD-ONS)"
+fi
+
 # ---------------------------------------------------------------- 8. check
 say "Checking"
 sleep 4
@@ -424,12 +442,14 @@ chk "self-improvement service" http://127.0.0.1:8831/health
 chk "agent tools" http://127.0.0.1:8832/health
 [ -x "$PREFIX/node/bin/dsh" ] && chk "harness (DSH, about 30 seconds to start)" http://127.0.0.1:3080/
 chk "brain (can take a minute or two to load the model)" http://127.0.0.1:18080/health
+[ -f /etc/systemd/system/monolith-hermes.service ] && chk "Hermes agent" http://127.0.0.1:8642/health
 
 say "Done: MONOLITH $VERSION"
 echo "Open it:          type  monolith  in a terminal, or go to  monolith/  in your browser"
 echo "Agent tools:      in Open WebUI, Admin > Settings > Tools: add http://127.0.0.1:8832 with the key from:  monolith agent-token"
 echo "Night improving:  Settings > MONOLITH > tick \"Improve every night\""
 echo "Coding harness:   the Harness tab at http://monolith (or: monolith harness)"
+echo "Add-ons:          Harness tab, ADD-ONS: web search and Hermes, with the two settings to paste into Open WebUI"
 echo "Updates:          click the version badge next to MONOLITH (nightly at ${MONOLITH_UPDATE_AT:-06:47}, switch it off there)"
 if [ "$LEGACY" = 1 ]; then
     echo "Old setup saved:  $BK  (delete it once you're happy)"

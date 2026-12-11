@@ -36,11 +36,12 @@ s=json.load(sys.stdin)
 for r in s["slots"]: print("  %-7s %-9s %s" % (r["slot"].upper(), r["status"], r["path"] or "-"))
 for j in s["downloads"]: print("  download %s %s: %s %.1f/%.1f GB" % (j["repo"], j["quant"], j["state"], j["done"]/1e9, j["total"]/1e9))'
              else exec "$ROOT/tools/monolith-models" "$@"; fi ;;
+    addons)  shift; exec sudo "$ROOT/tools/monolith-addons" "${@:-state}" ;;
     agent-token) python3 "$ROOT/agent/monolith-agent.py" token ;;
     stop-improving) touch "${MONO_DATA:-$HOME/monolith}/state/selfdev/STOP" && echo "Self-improvement stopped (delete that STOP file, or press Run now in the dashboard, to allow it again)." ;;
     version) cat "$ROOT/VERSION" ;;
     help|-h|--help)
-        echo "usage: monolith [open|status|restart|stop|start|logs [part]|harness [...]|models [...]|agent-token|stop-improving|version]"
+        echo "usage: monolith [open|status|restart|stop|start|logs [part]|harness [...]|models [...]|addons [...]|agent-token|stop-improving|version]"
         echo "  (no argument) opens $URL in your browser"
         echo "  logs parts: brain, dashboard, selfdev, agent, files, doctor, harness"
         echo "  harness: open DSH; also  monolith harness list | on | off | plugin <id|all> on|off" ;;

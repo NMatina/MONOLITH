@@ -113,11 +113,29 @@ def _get(url, timeout=25, limit=3_000_000):
         return r.status, ctype, r.read(limit).decode("utf-8", "replace")
 
 
+SEARXNG = os.environ.get("MONOLITH_SEARXNG_URL", "http://127.0.0.1:8888")
+
+
+def searxng_search(q, n):
+    """MONOLITH's own SearXNG (add-on), when it is running. None when it is not."""
+    try:
+        _, _, page = _get(SEARXNG + "/search?format=json&q=" + urllib.parse.quote(q), timeout=20)
+        res = json.loads(page).get("results") or []
+    except Exception:
+        return None
+    rows = ["%d. %s\n   %s\n   %s" % (i + 1, r.get("title", ""), r.get("url", ""), (r.get("content") or "").strip())
+            for i, r in enumerate(res[:n])]
+    return "\n".join(rows) or None
+
+
 def web_search(query, max_results=8):
-    """Search the web (DuckDuckGo). Returns title, link and snippet for each result."""
+    """Search the web (MONOLITH's SearXNG when it is on, otherwise DuckDuckGo). Title, link and snippet per result."""
     q = str(query or "").strip()
     if not q:
         return "give me something to search for"
+    found = searxng_search(q, int(max_results or 8))
+    if found:
+        return found
     _, _, page = _get("https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(q))
     rows = []
     for m in re.finditer(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>.*?'

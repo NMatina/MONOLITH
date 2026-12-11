@@ -395,7 +395,7 @@ except Exception: print(True)' "$DATA/state/harness/state.json")" = True ]; then
 else
     sudo systemctl disable --now monolith-harness >/dev/null 2>&1 || true
 fi
-for t in monolith-selfdev-night.timer monolith-repos.timer monolith-update.timer; do
+for t in monolith-selfdev-night.timer monolith-repos.timer monolith-update.timer monolith-resume.timer; do
     sudo systemctl enable --now "$t" >/dev/null 2>&1 && ok "$t scheduled"
 done
 systemctl --user daemon-reload; systemctl --user enable monolith-bootcheck >/dev/null 2>&1 || true

@@ -8,6 +8,7 @@
   monolith-addons comfyui on|off         ComfyUI (pictures, video, 3D) on 127.0.0.1:8188, models in ~/models/comfyui
   monolith-addons comfyui update         update ComfyUI and its node packs
   monolith-addons blender on|off         Blender (latest, from the snap store)
+  monolith-addons resume                 finish installs a reboot cut off and carry on downloads (the timer runs this)
 
 Runs as root (Docker and the service need it); Hermes itself is installed and runs as the MONOLITH user.
 Both use only this computer: SearXNG asks search engines for you, Hermes thinks with your own brain.
@@ -244,6 +245,24 @@ def hermes_update():
     return {"msg": "Hermes updated" if r.returncode == 0 else "update failed: " + (r.stderr or r.stdout).strip()[-300:]}
 
 
+def comfyui_installed():
+    """Installed means finished: the service exists (a clone alone can be a half-done install cut off by a reboot)."""
+    return os.path.exists(COMFY_UNIT) and os.path.exists(os.path.join(COMFY, "venv", "bin", "python"))
+
+
+def resume_all():
+    """At boot and every 15 minutes (monolith-resume.timer): finish add-on installs a reboot cut off, carry on downloads."""
+    out = {}
+    s = settings()
+    for name, ok in (("comfyui", comfyui_installed), ("blender", lambda: bool(blender_path()))):
+        if s.get(name + "_wanted") and not ok() and not installing(name):
+            out[name] = background(name)["msg"]
+    tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "monolith-models")
+    r = run([tool, "resume-all"], user=True, timeout=300)
+    out["downloads"] = (r.stdout or r.stderr).strip()[-600:]
+    return out
+
+
 def comfyui_running():
     return http_ok("http://127.0.0.1:%d/system_stats" % COMFY_PORT)
 
@@ -343,7 +362,7 @@ WantedBy=multi-user.target
 
 
 def comfyui_update():
-    if not os.path.isdir(os.path.join(COMFY, ".git")):
+    if not comfyui_installed():
         sys.exit("ComfyUI is not installed")
     run(["git", "-C", COMFY, "pull", "--ff-only"], user=True, timeout=600)
     for name in COMFY_NODES:
@@ -380,6 +399,7 @@ def blender(on):
 
 
 def background(name):
+    save_settings(**{name + "_wanted": True})  # a reboot mid-install picks it up again (monolith-resume.timer)
     unit = "monolith-addon-" + name
     if run(["systemctl", "is-active", unit]).stdout.strip() == "active":
         return {"msg": "%s is already installing (journalctl -u %s)" % (name, unit)}
@@ -401,7 +421,7 @@ def state():
     active = run(["systemctl", "is-active", "monolith-hermes"]).stdout.strip() == "active"
     he = {"on": bool(s.get("hermes")), "installed": os.path.exists(HERMES), "running": active,
           "url": "http://127.0.0.1:%d/v1" % HERMES_PORT, "key": hermes_key()}
-    co = {"on": bool(s.get("comfyui")), "installing": installing("comfyui"), "installed": os.path.isdir(os.path.join(COMFY, ".git")), "running": comfyui_running(),
+    co = {"on": bool(s.get("comfyui")), "installing": installing("comfyui"), "installed": comfyui_installed(), "running": comfyui_running(),
           "url": "http://127.0.0.1:%d" % COMFY_PORT, "models": COMFY_MODELS, "out": COMFY_OUT}
     bl = {"on": bool(s.get("blender")), "installing": installing("blender"), "installed": bool(blender_path()), "running": bool(blender_path()), "path": blender_path()}
     return {"searxng": sx, "hermes": he, "comfyui": co, "blender": bl, "docker": bool(docker())}
@@ -416,8 +436,10 @@ def main(a):
         out = hermes(a[1] == "on")
     elif a[0] == "hermes" and a[1:] == ["update"]:
         out = hermes_update()
+    elif a[0] == "resume":
+        out = resume_all()
     elif a[0] in ("comfyui", "blender") and a[1:] == ["on"] and not os.environ.get("MONO_ADDON_BG") and not (
-            os.path.isdir(os.path.join(COMFY, ".git")) if a[0] == "comfyui" else blender_path()):
+            comfyui_installed() if a[0] == "comfyui" else blender_path()):
         out = background(a[0])  # first install: hours on a slow line, so it runs on its own
     elif a[0] == "comfyui" and len(a) == 2 and a[1] in ("on", "off"):
         out = comfyui(a[1] == "on")

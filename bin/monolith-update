@@ -99,6 +99,7 @@ deploy() {
     done
     systemctl daemon-reload
     systemctl enable monolith-update.timer >/dev/null 2>&1; systemctl start monolith-update.timer 2>/dev/null
+    systemctl enable monolith-resume.timer >/dev/null 2>&1; systemctl start monolith-resume.timer 2>/dev/null
     # the self-improvement copy follows main too (the dashboard's bottom menu is served from it)
     local REPO="$MONO_DATA/repo"
     if [ -d "$REPO/.git" ]; then

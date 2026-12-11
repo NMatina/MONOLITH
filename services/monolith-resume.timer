@@ -1,0 +1,9 @@
+[Unit]
+Description=MONOLITH: resume downloads and installs after a reboot, then every 15 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=15min
+
+[Install]
+WantedBy=timers.target

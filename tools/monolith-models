@@ -10,6 +10,7 @@ downloads, and the library of models you can get. The dashboard Models tab drive
   monolith-models download REPO QUANT      download in the background (resumes), shows in `state`
   monolith-models get REPO DEST FILE[=SAVE]... download chosen files of any repo (pictures, video...) the same way
   monolith-models stop|resume|remove JOB   pause a download / carry on / stop it and delete its unfinished files
+  monolith-models resume-all               carry on every download that stopped by itself (reboot, crash); paused ones stay
   monolith-models delete PATH              delete an installed model (not while a slot uses it)
   monolith-models preset                   rewrite the brain's slot file (models.ini) and tell the brain
   monolith-models fetch JOBFILE            (internal) the download worker
@@ -786,6 +787,9 @@ def stop(jid):
                     n += 1
                 except OSError:
                     pass
+        ext = read_json(EXT, {})
+        ext.setdefault(jid, {})["paused"] = True  # you stopped it: keep it stopped after a reboot
+        write_json(EXT, ext)
         return {"msg": "stopped" if n else "it was not running"}
     p = job_path(jid)
     j = read_json(p, None) or sys.exit("unknown download")
@@ -806,6 +810,9 @@ def resume(jid):
             sys.exit("MONOLITH did not see how this one was started. Remove it, then download that size from the Library")
         if any(proc_fills(p, e.get("local"), e.get("sub")) for p in hf_procs()):
             return {"msg": "already running"}
+        ext = read_json(EXT, {})
+        ext.get(jid, {}).pop("paused", None)
+        write_json(EXT, ext)
         log = open(os.path.join(os.path.dirname(EXT), jid + ".log"), "a")
         subprocess.Popen(e["argv"], cwd=e.get("cwd") or HOME, start_new_session=True, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
         return {"msg": "resuming"}
@@ -816,6 +823,21 @@ def resume(jid):
     subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "fetch", p], start_new_session=True,
                      stdout=subprocess.DEVNULL, stderr=open(p[:-5] + ".log", "a"))
     return {"msg": "resuming"}
+
+
+def resume_all():
+    """After a reboot or a crash: carry on every download that stopped by itself (not the ones you paused)."""
+    done = []
+    ext = read_json(EXT, {})
+    for j in jobs():
+        jid, st = j.get("id", ""), j.get("state")
+        if jid.startswith("hf-"):
+            e = ext.get(jid) or {}
+            if st != "downloading" and e.get("argv") and not e.get("paused"):
+                done.append((jid, resume(jid).get("msg")))
+        elif st == "stopped" or (st == "failed" and not re.search(r"\b(401|403|404)\b|no file", j.get("error") or "")):
+            done.append((jid, resume(jid).get("msg")))
+    return {"resumed": done}
 
 
 def remove(jid):
@@ -931,6 +953,8 @@ def main(a):
         out = stop(a[1])
     elif cmd == "get" and len(a) >= 4:
         out = get_files(a[1], a[2], a[3:])
+    elif cmd == "resume-all":
+        out = resume_all()
     elif cmd == "resume" and len(a) == 2:
         out = resume(a[1])
     elif cmd == "remove" and len(a) == 2:

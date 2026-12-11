@@ -1,0 +1,9 @@
+[Unit]
+Description=MONOLITH: carry on downloads and add-on installs that a reboot or crash cut off
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=MONO_USER=@USER@
+Environment=MONO_HOME=@HOME@
+ExecStart=@PREFIX@/tools/monolith-addons resume

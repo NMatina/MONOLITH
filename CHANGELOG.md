@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.7 (2026-12-11)
+
+- **Reboots no longer stop your downloads or installs.** A new timer (`monolith-resume.timer`, 3 minutes after boot and every 15 minutes) carries on every download that stopped by itself, including `hf download` runs started from the terminal, and finishes add-on installs a reboot cut off. Downloads you paused yourself stay paused.
+- ComfyUI counts as installed only once its install has finished (a clone left by a cut-off install no longer looks done).
+- `monolith-models resume-all` and `monolith-addons resume` do the same by hand.
+
 ## 5.6 (2026-12-11)
 
 - Add-ons that install as you (ComfyUI, Hermes) start properly: the installer looked for `runuser` on your own PATH, which has no /usr/sbin.

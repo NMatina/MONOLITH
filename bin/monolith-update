@@ -121,6 +121,8 @@ deploy() {
     # memory for every harness (new in 4.0): copies the key from Open WebUI once, installs the skill, runs the service
     ln -sf "$PREFIX/tools/monolith-memory" /usr/local/bin/monolith-memory
     [ -x "$PREFIX/tools/monolith-memory" ] && MONO_USER="$MONO_USER" MONO_HOME="$me_home" "$PREFIX/tools/monolith-memory" setup >>"$LOG" 2>&1 || true
+    # local hands for Open WebUI (new in 4.3): terminal, files, git, web and memory tools, switched on for the MONOLITH models
+    MONO_DATA="$MONO_DATA" HOME="$me_home" python3 "$PREFIX/agent/monolith-agent.py" link >>"$LOG" 2>&1 || true
     if ! cmp -s "$PREFIX/bin/monolith-brain" "$PREFIX/bin.old/monolith-brain" 2>/dev/null; then systemctl restart monolith-brain; fi
 }
 

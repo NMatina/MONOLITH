@@ -3,6 +3,7 @@
 
   monolith-agent.py serve     OpenAPI tool server on 127.0.0.1:8832 (add it to Open WebUI as a tool server)
   monolith-agent.py token     print the bearer token Open WebUI needs
+  monolith-agent.py link      (root) hand these tools to Open WebUI's MONOLITH models, no copy-paste of keys
 
 Runs as the desktop user, never as root, so it can do what you can do and nothing more.
 Anything that touches security (sudo, keys, passwords, SSH, firewall, opening ports, wiping your home)
@@ -350,6 +351,224 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"result": out})
 
 
+# ---------- hand the tools to Open WebUI (run as root by the updater) ----------
+OWUI_TOOL_ID = "monolith_hands"
+OWUI_TOOL = r'''
+"""
+title: MONOLITH Hands
+author: MONOLITH
+version: 1.0
+description: Terminal, files, git, web search and long-term memory on this computer, through the MONOLITH agent (security and money actions wait for approval in the dashboard).
+"""
+import asyncio, json, urllib.request
+from pydantic import BaseModel, Field
+
+
+class Tools:
+    class Valves(BaseModel):
+        base_url: str = Field(default="http://127.0.0.1:__PORT__", description="MONOLITH agent on the host")
+        token: str = Field(default="", description="Set by MONOLITH")
+
+    def __init__(self):
+        self.valves = self.Valves()
+
+    def _call(self, name, args, timeout):
+        body = json.dumps({k: v for k, v in args.items() if v is not None}).encode()
+        req = urllib.request.Request(self.valves.base_url.rstrip("/") + "/" + name, data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.valves.token})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.load(r).get("result", "")
+        except Exception as e:
+            return f"MONOLITH agent not answering ({type(e).__name__}: {e}). On the computer: systemctl status monolith-agent"
+
+    async def _go(self, emit, label, name, args, timeout=200):
+        if emit:
+            await emit({"type": "status", "data": {"description": label, "done": False}})
+        out = await asyncio.to_thread(self._call, name, args, timeout)
+        if emit:
+            await emit({"type": "status", "data": {"description": label, "done": True}})
+        return out
+
+    async def run_command(self, command: str, cwd: str = "", timeout: int = 120, __event_emitter__=None) -> str:
+        """
+        Run a bash command on the user's own Linux computer, as the user (git, ls, grep, python, builds, anything).
+        Use it to look at local git repos (for example: cd ~/Documents/code/monolith && git status), find files, and run code.
+        Security or money commands are not run; they wait for the user's approval in the MONOLITH dashboard.
+        :param command: The bash command.
+        :param cwd: Folder to run in (default: home).
+        :param timeout: Seconds to allow (default 120, max 1800).
+        """
+        return await self._go(__event_emitter__, "⌨ " + command[:80], "run_command", {"command": command, "cwd": cwd, "timeout": timeout}, max(60, min(int(timeout or 120), 1800)) + 30)
+
+    async def read_file(self, path: str, start: int = 1, count: int = 400, __event_emitter__=None) -> str:
+        """
+        Read a text file on the user's computer, with line numbers.
+        :param path: File path, ~ allowed.
+        :param start: First line (default 1).
+        :param count: How many lines (default 400).
+        """
+        return await self._go(__event_emitter__, "📄 " + path, "read_file", {"path": path, "start": start, "count": count})
+
+    async def write_file(self, path: str, content: str, append: bool = False, __event_emitter__=None) -> str:
+        """
+        Create, overwrite or append to a file in the user's home folder.
+        :param path: File path, ~ allowed.
+        :param content: The text to write.
+        :param append: Add to the end instead of replacing.
+        """
+        return await self._go(__event_emitter__, "✏ " + path, "write_file", {"path": path, "content": content, "append": append})
+
+    async def list_dir(self, path: str = "~", __event_emitter__=None) -> str:
+        """
+        List a folder on the user's computer.
+        :param path: Folder path (default: home).
+        """
+        return await self._go(__event_emitter__, "📁 " + path, "list_dir", {"path": path})
+
+    async def web_search(self, query: str, max_results: int = 8, __event_emitter__=None) -> str:
+        """
+        Search the web (private SearXNG on this computer). Use for anything current.
+        :param query: What to search for.
+        :param max_results: How many results (default 8).
+        """
+        return await self._go(__event_emitter__, "🔎 " + query, "web_search", {"query": query, "max_results": max_results})
+
+    async def fetch_url(self, url: str, max_chars: int = 12000, __event_emitter__=None) -> str:
+        """
+        Read a web page as text.
+        :param url: The address.
+        :param max_chars: How much text to return (default 12000).
+        """
+        return await self._go(__event_emitter__, "🌐 " + url[:80], "fetch_url", {"url": url, "max_chars": max_chars})
+
+    async def memory_search(self, query: str, __event_emitter__=None) -> str:
+        """
+        Search the user's long-term memory (shared by every model and harness on this computer). Use before answering anything about the user, their businesses, projects, people, boats or machines.
+        :param query: Two or three words.
+        """
+        return await self._go(__event_emitter__, "🧠 " + query, "memory_search", {"query": query})
+
+    async def memory_remember(self, fact: str, about: str = "", importance: int = 3, __event_emitter__=None) -> str:
+        """
+        Save one durable fact the user stated, or something they asked you to remember. Never passwords, keys or account numbers.
+        :param fact: One fact, in plain words.
+        :param about: Who or what it is about.
+        :param importance: 1 to 5.
+        """
+        return await self._go(__event_emitter__, "🧠 saving", "memory_remember", {"fact": fact, "about": about, "importance": importance})
+
+    async def check_approval(self, id: str, __event_emitter__=None) -> str:
+        """
+        See whether the user approved a held action, and its output.
+        :param id: The approval id the held action gave.
+        """
+        return await self._go(__event_emitter__, "⏳ approval " + id, "check_approval", {"id": id})
+'''.replace("__PORT__", str(PORT))
+
+OWUI_LINK = r"""
+import json, sqlite3, sys, time
+inp = json.loads(sys.stdin.read())
+TID = inp["id"]
+db = sqlite3.connect("/app/backend/data/webui.db")
+cols = [r[1] for r in db.execute("pragma table_info(tool)")]
+if not cols:
+    print(json.dumps({"ok": False, "why": "Open WebUI has no tool table"})); sys.exit()
+admin = db.execute("select id from user where role='admin' order by created_at limit 1").fetchone()
+uid = admin[0] if admin else ""
+now = int(time.time())
+meta = json.dumps({"description": "Terminal, files, git, web search and memory on this computer.",
+                   "manifest": {"title": "MONOLITH Hands", "version": "1.0"}})
+row = db.execute("select id from tool where id=?", (TID,)).fetchone()
+vals = {"id": TID, "user_id": uid, "name": "MONOLITH Hands", "content": inp["code"], "specs": json.dumps(inp["specs"]),
+        "meta": meta, "valves": json.dumps(inp["valves"]), "created_at": now, "updated_at": now}
+if "access_control" in cols and not row:
+    vals["access_control"] = None
+use = {k: v for k, v in vals.items() if k in cols}
+if row:
+    keep = {k: v for k, v in use.items() if k not in ("id", "created_at", "user_id")}
+    db.execute("update tool set " + ",".join(k + "=?" for k in keep) + " where id=?", list(keep.values()) + [TID])
+else:
+    db.execute("insert into tool (" + ",".join(use) + ") values (" + ",".join("?" * len(use)) + ")", list(use.values()))
+
+def js(x):
+    try:
+        v = json.loads(x) if x else {}
+        return json.loads(v) if isinstance(v, str) else (v or {})
+    except Exception:
+        return {}
+
+mcols = [r[1] for r in db.execute("pragma table_info(model)")]
+done = []
+if mcols:
+    have = {r[0]: r for r in db.execute("select id, name, meta, params from model").fetchall()}
+    want = set(inp["models"]) | {i for i, r in have.items() if "monolith" in ((r[1] or "") + i).lower()}
+    for mid in sorted(want):
+        r = have.get(mid)
+        m, prm = (js(r[2]), js(r[3])) if r else ({}, {})
+        ids = m.get("toolIds") or []
+        if TID not in ids:
+            ids.append(TID)
+        m["toolIds"] = ids
+        prm.setdefault("function_calling", "native")
+        if r:
+            db.execute("update model set meta=?, params=?, updated_at=? where id=?", (json.dumps(m), json.dumps(prm), now, mid))
+        else:
+            m.setdefault("description", "MONOLITH local brain")
+            v = {"id": mid, "user_id": uid, "base_model_id": None, "name": mid, "meta": json.dumps(m), "params": json.dumps(prm),
+                 "access_control": None, "is_active": 1, "created_at": now, "updated_at": now}
+            u = {k: x for k, x in v.items() if k in mcols}
+            db.execute("insert into model (" + ",".join(u) + ") values (" + ",".join("?" * len(u)) + ")", list(u.values()))
+        done.append(mid)
+db.commit()
+print(json.dumps({"ok": True, "tool": "updated" if row else "installed", "models": done}))
+"""
+
+
+def owui_specs():
+    specs = []
+    hide = set()
+    for name, (fn, props, req) in TOOLS.items():
+        if name in hide:
+            continue
+        specs.append({"name": name, "description": (fn.__doc__ or name).strip(),
+                      "parameters": {"type": "object", "properties": {k: {"type": v} for k, v in props.items()}, "required": req}})
+    return specs
+
+
+def brain_models():
+    for port in (os.environ.get("MONOLITH_PORT", "18080"), "18080"):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=10) as r:
+                return [m["id"] for m in json.load(r).get("data", []) if m.get("id")]
+        except Exception:
+            pass
+    return []
+
+
+def link():
+    """Register MONOLITH Hands in Open WebUI and switch it on for the MONOLITH models. Safe to repeat."""
+    try:
+        names = subprocess.run(["docker", "ps", "--format", "{{.Names}} {{.Image}}"], capture_output=True, text=True, timeout=20).stdout.split("\n")
+    except Exception as e:
+        return {"ok": False, "why": f"docker: {e}"}
+    webui = next((ln.split()[0] for ln in names if "open-webui" in ln), None)
+    if not webui:
+        return {"ok": False, "why": "Open WebUI is not running (it starts when the chat app is Open WebUI)"}
+    payload = json.dumps({"id": OWUI_TOOL_ID, "code": OWUI_TOOL, "specs": owui_specs(), "models": brain_models(),
+                          "valves": {"base_url": f"http://127.0.0.1:{PORT}", "token": token()}})
+    p = subprocess.run(["docker", "exec", "-i", "-w", "/app/backend", webui, "python3", "-c", OWUI_LINK],
+                       input=payload, capture_output=True, text=True, timeout=90)
+    last = (p.stdout or "").strip().splitlines()
+    try:
+        out = json.loads(last[-1]) if last else {"ok": False, "why": (p.stderr or "no answer")[-400:]}
+    except ValueError:
+        out = {"ok": False, "why": last[-1][-400:]}
+    if out.get("ok"):  # Open WebUI caches models and tools; a restart makes the change show up
+        subprocess.run(["docker", "restart", webui], capture_output=True, timeout=120)
+    return out
+
+
 def main():
     a = sys.argv[1:]
     if not a or a[0] == "serve":
@@ -359,6 +578,8 @@ def main():
         srv.serve_forever()
     elif a[0] == "token":
         print(token())
+    elif a[0] == "link":
+        print(json.dumps(link()))
     else:
         print(__doc__)
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.3 (2026-12-10)
+
+- **Open WebUI gets its hands back.** A new Open WebUI tool, MONOLITH Hands, gives the chat a terminal, your files and local git repos, private web search (SearXNG), web pages and the shared long-term memory, through the MONOLITH agent. It is installed and switched on for every MONOLITH model by the updater (`monolith-agent.py link`), so no key copying in Admin settings. Security and money commands still wait for your approval in the dashboard.
+
 ## 4.2 (2026-12-10)
 
 - **Every session starts connected to memory.** A short MONOLITH memory section goes into the global instruction files harnesses read at the start of every session (`~/.agents/AGENTS.md`, and `~/.dsh/AGENTS.md` for DSH): read the standing rules, search before answering about the user, save durable facts. Your own text in those files is kept; only the marked section is managed.

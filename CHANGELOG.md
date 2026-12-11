@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.8 (2026-12-10)
+
+- **Slot mode fix: models that do not fit the graphics card failed to load.** The slot file pinned `n-gpu-layers = 99`, which makes llama.cpp's automatic fitting give up ("already set by user, abort") and run out of graphics memory. Fitting now decides what goes on the card and what stays in RAM. The MTP speed-up helper is only switched on when the whole model fits on the cards (its buffers need room there).
+
 ## 3.7 (2026-12-10)
 
 - The Models tab now finds models on every extra drive. One unreadable folder under /media (another user's drives) used to stop the whole scan, so models on a second drive did not show.

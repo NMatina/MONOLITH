@@ -43,6 +43,7 @@ check "no slots: one-model mode" '[ ! -f "$HOME/.config/monolith/models.ini" ] &
 I="$HOME/.config/monolith/models.ini"
 check "a section per filled slot" 'grep -q "^\[monolith-ultra\]" "$I" && grep -q "^\[monolith-low\]" "$I" && ! grep -q "^\[monolith-high\]" "$I"'
 check "the default name follows the strongest slot" '[ "$(grep -c "^alias = qwen4" "$I")" = 1 ] && sed -n "/^\[monolith-ultra\]/,/^$/p" "$I" | grep -q "^alias = qwen4"'
+check "automatic fitting is not blocked by pinned layers" '! grep -q "^n-gpu-layers" "$I" && ! grep -q "^n-cpu-moe" "$I"'
 check "vision and MTP only where the model has them" 'sed -n "/^\[monolith-ultra\]/,/^$/p" "$I" | grep -q "^mmproj = " && ! sed -n "/^\[monolith-low\]/,/^$/p" "$I" | grep -q "spec-type"'
 check "the launcher switches to slot mode" '"$ROOT/bin/monolith-brain" | grep -q -- "--models-preset $I"'
 P="$HOME/.dsh/profiles/web/cordis.patch.yml"

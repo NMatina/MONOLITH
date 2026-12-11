@@ -321,13 +321,20 @@ def write_preset():
             lines.append("mmproj = %s" % mm)
             if small_gpu and e.get("MONOLITH_MMPROJ_GPU") != "1":
                 lines.append("no-mmproj-offload = true")
+        # --fit (set in [*]) decides how many layers and experts go on the cards; pinning n-gpu-layers or
+        # n-cpu-moe makes it give up ("already set by user"), so those are only written with a fixed context
+        fixed = (e.get("MONOLITH_CTX") or "").isdigit()
+        where = fit(gb, hw)
         if not hw["gpus"]:
             lines += ["batch-size = 2048", "ubatch-size = 512"]
-        elif fit(gb, hw) == "gpu":
-            lines += ["n-gpu-layers = 99", "batch-size = 4096", "ubatch-size = 2048"]
+        elif where == "gpu":
+            lines += ["batch-size = 4096", "ubatch-size = 2048"] + (["n-gpu-layers = 99"] if fixed else [])
         else:
-            lines += ["n-gpu-layers = 99", "batch-size = 4096", "ubatch-size = 1024"] + (["n-cpu-moe = 99"] if info.get("experts") else [])
-        if info.get("mtp") and hw["gpus"]:
+            lines += ["batch-size = 4096", "ubatch-size = 1024"]
+            if fixed:
+                lines += ["n-gpu-layers = 99"] + (["n-cpu-moe = 99"] if info.get("experts") else [])
+        # the MTP helper needs its own buffers on the card: only when the whole model fits there
+        if info.get("mtp") and where == "gpu":
             lines += ["spec-type = draft-mtp", "spec-draft-n-max = 2"]
         if e.get("MONOLITH_ENGRAM_CPU") == "1" and hw["gpus"]:  # Qwen4's n-gram table in system RAM, more room on the cards
             lines.append("override-tensor = engram=CPU")

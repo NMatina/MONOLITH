@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 4.0 · 2026-12-10"
-RELEASE = "4.0"
+VERSION = "MONOLITH 4.1 · 2026-12-10"
+RELEASE = "4.1"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -2146,7 +2146,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 4.0">4.0</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 4.1">4.1</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2245,6 +2245,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=hchat id=haddons style="margin-top:.5em;border-color:#a371f7;background:rgba(163,113,247,.07)"><b style="color:#d2a8ff">ADD-ONS</b>
 <button id=ha-searxng onclick="haSet('searxng')" title="Private web search for the agent, Hermes and Open WebUI">🔎 Web search (SearXNG)</button>
 <button id=ha-hermes onclick="haSet('hermes')" title="Nous Research's agent: tools, memory, skills, on your own brain">⚕ Hermes agent</button>
+<span id=ha-mem class=g title="MONOLITH memory: one door to the memory database for every harness (127.0.0.1:8834)">🧠 memory…</span>
 <span class=g id=ha-note>checking…</span></div>
 <div id=ha-help class=g style="display:none;margin:.4em .2em 0;font-size:.85em;line-height:1.5"></div>
 <div class=hupd id=hupd><b id=hu-t>HARNESS UPDATES</b><span id=hu-msg class=g>…</span><span style="margin-left:auto"></span>
@@ -2325,7 +2326,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">4.0</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">4.1</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2406,6 +2407,7 @@ catch(e){el.textContent='could not read the harness state: '+e}}
 var HA=null;
 async function haLoad(){try{HA=await fetch('/addons/state').then(r=>r.json())}catch(e){return}if(!HA||HA.error){document.getElementById('ha-note').textContent=HA&&HA.error||'';return}
 for(const k of ['searxng','hermes']){const b=document.getElementById('ha-'+k),a=HA[k]||{};b.classList.toggle('act',!!(a.on&&a.running));b.classList.remove('busy')}
+fetch('/memory/state').then(r=>r.json()).then(m=>{const e=document.getElementById('ha-mem');e.textContent=m.ok?'🧠 memory connected':'🧠 memory offline';e.style.color=m.ok?'#3fb950':'#f85149';e.title=m.ok?'Every harness reads and writes memory through 127.0.0.1:8834 (skill: monolith-memory)':(m.error||'')+' : run  sudo monolith-memory setup'}).catch(()=>{});
 const sx=HA.searxng||{},he=HA.hermes||{};
 document.getElementById('ha-note').textContent=[sx.on?(sx.running?'search running':'search starting…'):'',he.on?(he.running?'Hermes running':'Hermes starting…'):'',HA.docker?'':'(web search needs Docker)'].filter(Boolean).join(' · ')||'both off';
 const h=[];if(sx.on)h.push(`<b>Open WebUI web search:</b> Admin Settings → Web Search → engine <code>searxng</code>, query URL <code>${sx.url}/search?q=&lt;query&gt;</code>`);
@@ -7333,6 +7335,17 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(neural_view(parse_qs(u.query).get("force", ["0"])[0] == "1"), default=str))
         if u.path == "/nerd":
             return self.send(json.dumps({**NERD, "gpu": GPU_NOW, "spawn": spawn_summary(), "now": time.time()}, default=str))
+        if u.path == "/memory/state":
+            def mem():
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:8834/recent?n=1", timeout=5) as r:
+                        json.load(r)
+                    return {"ok": True}
+                except urllib.error.HTTPError as e:
+                    return {"ok": False, "error": e.read().decode()[:200]}
+                except Exception as e:
+                    return {"ok": False, "error": str(e)[:200]}
+            return self.send(json.dumps(cached("memory_state", 10, mem)))
         if u.path == "/addons/state":
             return self.send(json.dumps(cached("addons", 5, lambda: addons_call("state", timeout=30))))
         if u.path == "/models/state":

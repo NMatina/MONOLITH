@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.1 (2026-12-10)
+
+- Harness tab, ADD-ONS: a 🧠 memory light (connected / offline).
+
 ## 4.0 (2026-12-10)
 
 - **MONOLITH memory, one door for every harness and every model.** The memory database (the Supabase "brain") used to be reachable only through Open WebUI's monolith_brain tool, so switching the chat app to DSH (which stops Open WebUI) disconnected it and nothing else could use it. Now:

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.9 (2026-12-10)
+
+- Jobs started from the Terminal tab (a `nohup hf download ...`) keep running when MONOLITH updates; before, restarting the terminal service stopped them.
+
 ## 3.8 (2026-12-10)
 
 - **Slot mode fix: models that do not fit the graphics card failed to load.** The slot file pinned `n-gpu-layers = 99`, which makes llama.cpp's automatic fitting give up ("already set by user, abort") and run out of graphics memory. Fitting now decides what goes on the card and what stays in RAM. The MTP speed-up helper is only switched on when the whole model fits on the cards (its buffers need room there).

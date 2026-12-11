@@ -10,6 +10,8 @@ WorkingDirectory=@HOME@
 ExecStart=@PREFIX@/bin/monolith-term
 Restart=on-failure
 RestartSec=5
+# jobs started from the terminal (nohup downloads) keep running when the terminal restarts
+KillMode=process
 
 [Install]
 WantedBy=multi-user.target

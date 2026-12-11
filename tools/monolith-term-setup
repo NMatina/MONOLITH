@@ -17,5 +17,6 @@ fi
 [ -f /etc/systemd/system/monolith-term.service ] || { echo "monolith-term.service is not installed yet"; exit 1; }
 systemctl daemon-reload
 systemctl enable monolith-term >/dev/null 2>&1
-systemctl restart monolith-term
+# restarting only when needed: a restart closes open terminal sessions
+if ! systemctl is-active -q monolith-term || [ "${1:-}" = --restart ]; then systemctl restart monolith-term; fi
 echo "terminal on http://127.0.0.1:${MONOLITH_TERM_PORT:-7682}"

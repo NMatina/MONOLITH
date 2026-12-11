@@ -113,7 +113,7 @@ deploy() {
         runuser -u "$MONO_USER" -- env HOME="$me_home" "$PREFIX/harness/monolith-harness" setup >>"$LOG" 2>&1 || true
     fi
     # restart everything that runs, except the brain (it only restarts when its own launcher changed)
-    for u in monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor monolith-harness monolith-memory; do
+    for u in monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor monolith-harness monolith-memory monolith-browser; do
         systemctl is-enabled -q "$u" 2>/dev/null && systemctl restart "$u"
     done
     # the dashboard's Terminal tab (new in 3.4): installs ttyd the first time

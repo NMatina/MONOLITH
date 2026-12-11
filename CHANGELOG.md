@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.6 (2026-12-10)
+
+- Runs the 4.5 setup steps (browser install, `monolith-hands`, the Open WebUI tool); they need the new updater, which 4.5 brought in.
+- Updates restart the browser service with the rest.
+
 ## 4.5 (2026-12-10)
 
 **MONOLITH Hands: the same hands and the same brain for every harness and every model.**

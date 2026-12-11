@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.5 (2026-12-11)
+
+- Brings in the studio's picture recipes folder (5.4 needed the new updater to copy it).
+
 ## 5.4 (2026-12-11)
 
 **The studio: pictures (ComfyUI) and 3D (Blender).**

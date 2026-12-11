@@ -282,7 +282,8 @@ SAFE_COMMANDS = [
     "wc", "file", "stat", "tree", "du", "df", "free", "uname", "date", "whoami", "id", "hostname", "which", "type", "whereis",
     "ps", "pgrep", "uptime", "nvidia-smi", "lsblk", "lscpu", "lspci", "lsusb", "sensors", "ip a", "ip addr", "ip route",
     "git status", "git log", "git diff", "git show", "git branch", "git remote", "git rev-parse", "git ls-files", "git blame",
-    "git tag", "git describe", "git config --get", "git stash list", "sort", "uniq", "cut", "tr", "jq", "column", "realpath",
+    "git tag", "git describe", "git config --get", "git stash list", "git rev-list", "git shortlog", "git count-objects", "git reflog",
+    "git grep", "git cat-file", "git name-rev", "git for-each-ref", "git worktree list", "git fetch --dry-run", "sort", "uniq", "cut", "tr", "jq", "column", "realpath",
     "readlink", "basename", "dirname", "md5sum", "sha256sum", "diff", "cmp", "journalctl", "systemctl status",
     "systemctl is-active", "systemctl list-units", "docker ps", "python3 --version", "node --version", "env", "printenv",
     "monolith models list", "monolith-memory search", "monolith-memory boot", "monolith-memory recent", "cd", "true", "test",
@@ -336,6 +337,7 @@ def command_verdict(cmd):
             continue
         if RISKY_FLAGS.search(" " + seg) and not seg.startswith(("grep", "rg", "cut", "sort", "head", "tail", "git log", "git diff", "date", "df", "du", "ls")):
             return "ask", [f"not on the allowed list: {seg[:80]}"]
+        seg = re.sub(r"^git\s+(?:-C\s+\S+\s+|--no-pager\s+|-c\s+\S+\s+)+", "git ", seg)  # git -C <repo> log == git log
         if not any(seg == a or seg.startswith(a + " ") for a in p["allow_commands"]):
             return "ask", [f"not on the allowed list: {seg.split()[0] if seg.split() else seg}"]
     return "allow", []

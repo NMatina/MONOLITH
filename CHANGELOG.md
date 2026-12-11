@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.1 (2026-12-11)
+
+- Read-only git runs without asking even when pointed at a repo (`git -C ~/code/x log`, `rev-list`, `shortlog`, `grep`, `reflog`...). Pushes, commits and resets still ask. (Found by the first real swarm run.)
+
 ## 5.0 (2026-12-11)
 
 - Brings in the swarm's roles folder (4.9 needed the new updater to copy it).

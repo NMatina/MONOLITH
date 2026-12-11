@@ -11,6 +11,8 @@ import importlib.machinery as m,importlib.util as u,sys
 l=m.SourceFileLoader('a','agent/monolith-agent.py');s=u.spec_from_loader('a',l);a=u.module_from_spec(s);l.exec_module(a)
 print(a.command_verdict(sys.argv[1])[0])" "$1"; }
 ok "read-only commands run" '[ "$(v "cd ~/p && git status && ls -la | grep a")" = allow ]'
+ok "git -C <repo> reads run" '[ "$(v "git -C ~/p rev-list --count HEAD")" = allow ]'
+ok "git -C <repo> push asks" '[ "$(v "git -C ~/p push")" = ask ]'
 ok "rm asks" '[ "$(v "rm a.txt")" = ask ]'
 ok "writes ask" '[ "$(v "echo hi > x")" = ask ]'
 ok "find -delete asks" '[ "$(v "find . -delete")" = ask ]'

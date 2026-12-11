@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.8 (2026-12-10)
+
+- The agents' browser really opens on your desktop now (the display reaches Chromium at launch).
+- about:, file: and other addresses with their own scheme open as typed.
+
 ## 4.7 (2026-12-10)
 
 - The agents' browser finds your own desktop session (display and its key) so it opens as a window you can watch, instead of running unseen.

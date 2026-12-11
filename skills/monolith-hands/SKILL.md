@@ -38,6 +38,11 @@ Passwords and card numbers are typed by the user, never by you.
 `browser_click {"ref":"7"}`, `browser_type {"ref":"3","text":"...","submit":true}`, `browser_key`, `browser_scroll`,
 `browser_back`, `browser_tabs`, `browser_screenshot`. The user can watch it on screen.
 
+## The studio
+`picture_models` (which picture recipes are downloaded), `draw_image {"prompt": "..."}` (ComfyUI on this GPU; PNGs land in
+~/Pictures/MONOLITH; describe subject, setting, light, style, any text), `blender_run {"script": "<bpy python>"}` (Blender in the
+background for scenes, models and renders; waits for the user's OK unless allowed).
+
 ## MONOLITH itself
 `monolith_info` (tabs, stations, visualizers, themes, readings, approvals), `monolith_do` (open_tab, play_station,
 pause_music, next_song, set_volume, set_theme, set_visualizer, get_stat), `library_search` (offline books and

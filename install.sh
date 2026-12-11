@@ -261,7 +261,7 @@ grep -q '^MONOLITH_UPDATE_AT=' "$CONF" || echo "MONOLITH_UPDATE_AT=06:47" | sudo
 # ---------------------------------------------------------------- 3. code
 say "Installing the code into $PREFIX"
 sudo mkdir -p "$PREFIX"
-for d in bin dashboard selfdev agent tools voice harness skills swarm; do
+for d in bin dashboard selfdev agent tools voice harness skills swarm studio; do
     sudo rm -rf "${PREFIX:?}/$d.new"
     sudo cp -r "$ROOT/$d" "$PREFIX/$d.new"
     sudo find "$PREFIX/$d.new" -name __pycache__ -prune -exec rm -rf {} +

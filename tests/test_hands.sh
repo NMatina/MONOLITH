@@ -34,4 +34,9 @@ ok "browser service compiles" 'python3 -m py_compile tools/monolith-browser'
 ok "swarm roles ship" '[ "$(python3 tools/monolith-swarm roles | wc -l)" -ge 5 ]'
 ok "swarm tools are in Hands" '[ "$($A tools | grep -c "^swarm_start")" = 1 ]'
 ok "your own role overrides a shipped one" 'mkdir -p "$T/.agents/agents" && printf -- "---\nname: coder\ndescription: mine\ntools: read_file\n---\nhi\n" > "$T/.agents/agents/coder.md" && python3 tools/monolith-swarm roles | grep -q "^coder: mine"'
+mkdir -p "$T/models/comfyui/diffusion_models" "$T/models/comfyui/text_encoders" "$T/models/comfyui/vae"
+ok "picture recipe shows not downloaded" '$A call picture_models | grep -q "z-image-turbo: model not downloaded"'
+touch "$T/models/comfyui/diffusion_models/z_image_turbo_bf16.safetensors" "$T/models/comfyui/text_encoders/qwen_3_4b.safetensors" "$T/models/comfyui/vae/ae.safetensors"
+ok "picture recipe ready once its files are there" '$A call picture_models | grep -q "z-image-turbo: READY"'
+ok "draw_image explains when ComfyUI is off" 'MONOLITH_COMFY_URL=http://127.0.0.1:9 $A call draw_image "{\"prompt\":\"x\"}" | grep -q "not answering"'
 echo "passed $pass, failed $fail"; [ "$fail" = 0 ]

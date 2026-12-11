@@ -74,7 +74,7 @@ health() {
 # copy the code from the source folder into /opt/monolith and restart what changed
 deploy() {
     local me_home="$MONO_HOME" d f
-    for d in bin dashboard selfdev agent tools voice harness skills swarm; do
+    for d in bin dashboard selfdev agent tools voice harness skills swarm studio; do
         [ -d "$SRC/$d" ] || continue
         rm -rf "${PREFIX:?}/$d.new"; cp -r "$SRC/$d" "$PREFIX/$d.new"
         find "$PREFIX/$d.new" -name __pycache__ -prune -exec rm -rf {} +
@@ -86,6 +86,7 @@ deploy() {
     chown -R root:root "$PREFIX/bin" "$PREFIX/dashboard" "$PREFIX/selfdev" "$PREFIX/agent" "$PREFIX/tools" "$PREFIX/voice" "$PREFIX/harness" "$PREFIX/VERSION"
     [ -d "$PREFIX/skills" ] && chown -R root:root "$PREFIX/skills" && chmod -R go-w,a+rX "$PREFIX/skills"
     [ -d "$PREFIX/swarm" ] && chown -R root:root "$PREFIX/swarm" && chmod -R go-w,a+rX "$PREFIX/swarm"
+    [ -d "$PREFIX/studio" ] && chown -R root:root "$PREFIX/studio" && chmod -R go-w,a+rX "$PREFIX/studio"
     chmod -R go-w "$PREFIX/bin" "$PREFIX/dashboard" "$PREFIX/selfdev" "$PREFIX/agent" "$PREFIX/tools" "$PREFIX/voice" "$PREFIX/harness"
     chmod 755 "$PREFIX"/bin/* "$PREFIX"/tools/* "$PREFIX"/selfdev/*.py "$PREFIX"/agent/*.py "$PREFIX"/dashboard/*.py "$PREFIX"/harness/monolith-harness "$PREFIX"/harness/dsh-want
     install -o root -g root -m 755 "$SRC/bin/monolith-deploy" /usr/local/sbin/monolith-deploy
@@ -210,7 +211,7 @@ harness_update() {
 
 rollback() {
     local d
-    for d in bin dashboard selfdev agent tools voice harness skills swarm; do
+    for d in bin dashboard selfdev agent tools voice harness skills swarm studio; do
         [ -d "$PREFIX/$d.old" ] || continue
         rm -rf "${PREFIX:?}/$d"; mv "$PREFIX/$d.old" "$PREFIX/$d"
     done

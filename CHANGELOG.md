@@ -1,5 +1,15 @@
 # Changelog
 
+## 5.4 (2026-12-11)
+
+**The studio: pictures (ComfyUI) and 3D (Blender).**
+
+- **Add-ons > 🎨 ComfyUI** installs ComfyUI in your MONOLITH folder (PyTorch built for CUDA 12.6, which covers both the 3050 and the V100s), with ComfyUI-Manager and ComfyUI-GGUF, runs it as a service on 127.0.0.1:8188, keeps models in `~/models/comfyui` (and sees MiniMax H3 in `~/models/minimax-h3`) and saves pictures to `~/Pictures/MONOLITH`. The first switch-on runs in the background and starts downloading **Z-Image-Turbo** (Alibaba, 6B, Apache-2.0, 8 steps) to draw with.
+- **Add-ons > 🧊 Blender** installs the latest Blender (snap store; apt as a fallback).
+- **🎨 Studio tab**: ComfyUI right in the dashboard, plus a quick-draw box.
+- **Every agent and harness can draw and build**: Hands tools `picture_models`, `draw_image` (ComfyUI API, recipes in `studio/workflows/` and `~/.config/monolith/workflows/`) and `blender_run` (Blender Python in the background; waits for your OK unless allowed). New Hands switch: 🎨 Draw.
+- **Downloads of any files**: `monolith-models get REPO DEST FILE[=SAVE]...` uses the same resumable, self-retrying downloader and shows in the Models tab. The bit-depth rule now also reads fp8 / int8 (8-bit) and fp4 / nvfp4 / int4 (4-bit, refused) file names.
+
 ## 5.3 (2026-12-11)
 
 - A download whose file is already complete no longer loops on "Range Not Satisfiable": MONOLITH asks the server for the real size and finishes the file. (Inkling 2 Mini's vision file was listed 0.6 MB bigger than it is.)

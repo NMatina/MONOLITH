@@ -22,6 +22,7 @@ import re
 import secrets
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -290,7 +291,7 @@ SAFE_COMMANDS = [
 ]
 RISKY_FLAGS = re.compile(r"(\s-delete\b|\s-exec\b|\s-execdir\b|\s-ok\b|\s-fprint|\s-D\b|\s--delete\b|\s-d\s|\s--force\b|\s-f\b)")
 DEFAULT_PERMS = {"read": "allow", "write": "ask", "edit": "ask", "move": "ask", "delete": "ask", "commands": "ask",
-                 "browser": "allow", "allow_commands": SAFE_COMMANDS,
+                 "browser": "allow", "studio": "allow", "allow_commands": SAFE_COMMANDS,
                  "deny_commands": ["rm -rf /", "rm -rf ~", "rm -rf $HOME", "mkfs", "dd if=", ":(){", "shutdown", "reboot", "poweroff",
                                    "chmod -R 777 /", "> /dev/sd", "of=/dev/"]}
 MODES = ("allow", "ask", "off")
@@ -430,6 +431,8 @@ def apply_pending(rid):
     os.remove(f)
     if job["kind"] == "browser":
         return browser_call(job["args"]["action"], job["args"]["body"])
+    if job["kind"] == "blender":
+        return _blender(job["args"])
     return do_file_op(job["kind"], job["args"])
 
 
@@ -612,7 +615,7 @@ def memory_boot():
 def hands_rules():
     """What you may do right now on this computer without asking (the user sets this in the dashboard)."""
     p = perms()
-    lines = [f"{k}: {p[k]}" for k in ("read", "write", "edit", "move", "delete", "commands", "browser")]
+    lines = [f"{k}: {p[k]}" for k in ("read", "write", "edit", "move", "delete", "commands", "browser", "studio")]
     return ("allow = done at once, ask = waits for the user's OK in the MONOLITH dashboard, off = refused\n" + "\n".join(lines) +
             "\ncommands that run at once (ask mode): " + ", ".join(p["allow_commands"]))
 
@@ -744,6 +747,134 @@ def swarm_status(id=""):
     return _swarm("status", *( [str(id)] if id else []))
 
 
+# ---------- the studio: pictures (ComfyUI) and 3D (Blender) ----------
+COMFY = os.environ.get("MONOLITH_COMFY_URL", "http://127.0.0.1:8188")
+COMFY_MODELS = os.path.expanduser(os.environ.get("MONOLITH_COMFY_MODELS", "~/models/comfyui"))
+PICTURES = os.path.expanduser("~/Pictures/MONOLITH")
+WORKFLOW_DIRS = [os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "studio", "workflows"),
+                 os.path.expanduser("~/.config/monolith/workflows")]
+
+
+def _workflows():
+    out = {}
+    for d in WORKFLOW_DIRS:
+        if os.path.isdir(d):
+            for f in sorted(os.listdir(d)):
+                if f.endswith(".json"):
+                    try:
+                        w = json.load(open(os.path.join(d, f)))
+                        meta = w.get("_monolith") or {}
+                        name = meta.get("name") or f[:-5]
+                        meta["ready"] = all(os.path.exists(os.path.join(COMFY_MODELS, n)) for n in meta.get("needs", []))
+                        out[name] = (meta, w)
+                    except (OSError, ValueError):
+                        pass
+    return out
+
+
+def picture_models():
+    """The picture recipes MONOLITH can draw with, and whether their model files are downloaded yet."""
+    ws = _workflows()
+    if not ws:
+        return "no picture recipes found"
+    return "\n".join(f"{n}: {'READY' if m['ready'] else 'model not downloaded yet'} - {m.get('about', '')}" for n, (m, _) in ws.items())
+
+
+def draw_image(prompt, width=None, height=None, steps=None, seed=None, negative="", recipe=""):
+    """Draw a picture on this computer (ComfyUI). Returns where the PNG was saved (~/Pictures/MONOLITH). Describe the picture
+    in detail: subject, setting, light, style, any text to put in it."""
+    if perms()["studio"] == "off":
+        return "the studio is switched off in the MONOLITH dashboard (Harness > Hands)"
+    ws = _workflows()
+    pick = ws.get(recipe) if recipe else next((v for v in ws.values() if v[0]["ready"]), None)
+    if not pick:
+        return "no picture model is downloaded yet (see picture_models); ask the user to get one in the Studio add-on"
+    meta, w = pick
+    d = meta.get("defaults", {})
+    vals = {"prompt": str(prompt), "negative": str(negative or ""), "width": int(width or d.get("width", 1024)),
+            "height": int(height or d.get("height", 1024)), "steps": int(steps or d.get("steps", 8)),
+            "seed": int(seed) if seed not in (None, "", -1) else secrets.randbelow(2**31), "prefix": "monolith/" + time.strftime("%Y%m%d-%H%M%S")}
+
+    def fill(x):
+        if isinstance(x, dict):
+            return {k: fill(v) for k, v in x.items() if k != "_monolith"}
+        if isinstance(x, list):
+            return [fill(v) for v in x]
+        if isinstance(x, str) and x.startswith("{{") and x.endswith("}}"):
+            return vals.get(x[2:-2], x)
+        return x
+    graph = fill(w)
+    try:
+        req = urllib.request.Request(COMFY + "/prompt", data=json.dumps({"prompt": graph, "client_id": "monolith-hands"}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            pid = json.load(r)["prompt_id"]
+    except urllib.error.HTTPError as e:
+        return "ComfyUI refused the picture: " + e.read().decode(errors="replace")[:800]
+    except Exception as e:
+        return f"ComfyUI is not answering ({type(e).__name__}: {e}); switch it on in the dashboard (Harness > Add-ons > ComfyUI)"
+    t0 = time.time()
+    while time.time() - t0 < 1800:
+        time.sleep(2)
+        try:
+            with urllib.request.urlopen(f"{COMFY}/history/{pid}", timeout=15) as r:
+                h = json.load(r).get(pid)
+        except Exception:
+            continue
+        if not h:
+            continue
+        st = (h.get("status") or {})
+        if st.get("status_str") == "error":
+            msgs = [m for m in st.get("messages", []) if m and m[0] == "execution_error"]
+            return "the picture failed: " + json.dumps(msgs[-1][1] if msgs else st)[:800]
+        imgs = [i for o in (h.get("outputs") or {}).values() for i in o.get("images", [])]
+        if imgs:
+            paths = [os.path.join(PICTURES, i.get("subfolder", ""), i["filename"]) for i in imgs]
+            return (f"drew {len(paths)} picture(s) with {meta.get('name')} in {int(time.time() - t0)}s (seed {vals['seed']}):\n" + "\n".join(paths))
+    return f"still drawing after 30 minutes (ComfyUI job {pid}); look in {PICTURES} later"
+
+
+def blender_run(script, blend_file="", timeout=600):
+    """Run a Blender Python script in the background (build scenes, models, renders). Blender scripts can do anything, so this
+    waits for the user's OK unless they allowed it. Save renders and files under ~/Pictures/MONOLITH or the user's folders."""
+    exe = next((p for p in ("/snap/bin/blender", "/usr/bin/blender", "/usr/local/bin/blender") if os.path.exists(p)), None)
+    if not exe:
+        return "Blender is not installed (dashboard: Harness > Add-ons > Blender)"
+    args = {"exe": exe, "script": str(script), "blend": os.path.expanduser(str(blend_file)) if blend_file else "", "timeout": int(timeout or 600)}
+    p = perms()
+    allowed = p["commands"] == "allow" or "blender" in p["allow_commands"]
+    if p["commands"] == "off":
+        return "the terminal is switched off in the MONOLITH dashboard (Harness > Hands)"
+    if not allowed:
+        os.makedirs(PENDING, mode=0o700, exist_ok=True)
+        rid = secrets.token_hex(6)
+        with open(os.path.join(PENDING, rid + ".json"), "w") as f:
+            json.dump({"kind": "blender", "args": args, "desc": "run a Blender script"}, f)
+        first = " / ".join(x.strip() for x in str(script).strip().splitlines()[:3])[:160]
+        return hold(f"{sys.executable} {os.path.realpath(__file__)} apply {rid}", "agent wants to run a Blender script: " + first,
+                    ["Blender Python can change files"])
+    return _blender(args)
+
+
+def _blender(a):
+    os.makedirs(PICTURES, exist_ok=True)
+    tmp = os.path.join(STATE, "blender-%d.py" % os.getpid())
+    with open(tmp, "w") as f:
+        f.write(a["script"])
+    cmd = [a["exe"], "-b"] + ([a["blend"]] if a["blend"] else []) + ["--python", tmp]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(30, min(a["timeout"], 7200)), cwd=PICTURES)
+        out = f"exit {r.returncode}\n" + clip((r.stdout[-6000:] + ("\n[stderr]\n" + r.stderr[-3000:] if r.stderr.strip() else "")).strip())
+    except subprocess.TimeoutExpired:
+        out = "Blender timed out"
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    return out
+
+
 S, I, B = "string", "integer", "boolean"
 TOOLS = {
     # memory: the neural net every model and harness shares
@@ -769,6 +900,13 @@ TOOLS = {
     "monolith_do": (monolith_do, {"action": (S, "open_tab, play_station, pause_music, next_song, set_volume, set_theme, set_visualizer, get_stat"),
                                   "value": (S, "the tab, station, level, theme, visualizer or reading")}, ["action"]),
     "library_search": (library_search, {"query": (S, "what to look up")}, ["query"]),
+    # the studio
+    "picture_models": (picture_models, {}, []),
+    "draw_image": (draw_image, {"prompt": (S, "the picture, in detail"), "width": (I, "pixels, default 1024"), "height": (I, "pixels, default 1024"),
+                                "steps": (I, "default from the recipe"), "seed": (I, "same seed = same picture"), "negative": (S, "what to avoid"),
+                                "recipe": (S, "a name from picture_models")}, ["prompt"]),
+    "blender_run": (blender_run, {"script": (S, "Blender Python (bpy) script"), "blend_file": (S, "optional .blend to open first"),
+                                  "timeout": (I, "seconds, default 600")}, ["script"]),
     # the swarm
     "swarm_roles": (swarm_roles, {}, []),
     "swarm_start": (swarm_start, {"goal": (S, "the whole job"), "workers": (S, "optional JSON list of {name, role, task}")}, ["goal"]),

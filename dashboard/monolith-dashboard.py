@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 5.3 · 2026-12-11"
-RELEASE = "5.3"
+VERSION = "MONOLITH 5.4 · 2026-12-11"
+RELEASE = "5.4"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -418,7 +418,7 @@ def chat_switch(body):
 # ---------------------------------------------------------------- 4.5: MONOLITH Hands (every agent, every harness)
 PREFIX_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 HANDS_FILE = os.path.join(HOME, ".config", "monolith", "hands.json")
-HANDS_KEYS = ("read", "write", "edit", "move", "delete", "commands", "browser")
+HANDS_KEYS = ("read", "write", "edit", "move", "delete", "commands", "browser", "studio")
 VIZ_NAMES = re.findall(r"vzReg\(\{name:'([^']+)'", open(__file__, encoding="utf-8").read())
 
 
@@ -564,6 +564,19 @@ def swarm_start_ui(body):
         return {"msg": "give the swarm a job"}
     r = swarm_call("start", goal)
     return {"msg": f"Swarm started ({r.get('id')}). Workers run on your brain, then @verifier checks them." if isinstance(r, dict) and r.get("id") else f"could not start: {r}", "id": (r or {}).get("id") if isinstance(r, dict) else None}
+
+
+
+def studio_draw(body):
+    prompt = str(body.get("prompt", "")).strip()[:2000]
+    if not prompt:
+        return {"msg": "describe the picture"}
+    cmd = ["python3", os.path.join(PREFIX_DIR, "agent", "monolith-agent.py"), "call", "draw_image", json.dumps({"prompt": prompt})]
+    if os.geteuid() == 0:
+        cmd = ["runuser", "-u", USER, "--", *cmd]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1900, env={**os.environ, "HOME": HOME, "MONO_DATA": DATA})
+    out = (r.stdout or r.stderr).strip()
+    return {"msg": out[:600], "ok": out.startswith("drew")}
 
 
 # ---- extension store (catalog built nightly by monolith-harness catalog)
@@ -2302,7 +2315,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 5.3">5.3</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 5.4">5.4</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2322,6 +2335,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 <div class=tab data-t=logs onclick="tab('logs')">📜 Logs <span id=logbadge class=bad></span></div>
 <div class=tab data-t=models onclick="tab('models')">🧬 Models</div>
 <div class=tab data-t=term onclick="tab('term')">⌨ Terminal</div>
+<div class=tab data-t=studio onclick="tab('studio')">🎨 Studio</div>
 </div>
 <div class=mini id=mini><span class=mgrip id=mgrip title="drag to move the music player (double-click: back to the corner)"></span><button onclick="muPrev()" title="previous">⏮</button><button id=mu-pp onclick="muToggle()" title="play / pause">▶</button><button onclick="muNext()" title="next">⏭</button><button id=mu-mute onclick="muMute()" title="mute">🔊</button>
 <canvas id=mu-eqc title="drag to move · double-click to open Music"></canvas><div class=mt onclick="tab('music')" title="open Music"><b id=mu-t>🎵 press ▶ for music</b><span id=mu-s>MONOLITH Synth · classical · free</span></div></div>
@@ -2401,6 +2415,8 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=hchat id=haddons style="margin-top:.5em;border-color:#a371f7;background:rgba(163,113,247,.07)"><b style="color:#d2a8ff">ADD-ONS</b>
 <button id=ha-searxng onclick="haSet('searxng')" title="Private web search for the agent, Hermes and Open WebUI">🔎 Web search (SearXNG)</button>
 <button id=ha-hermes onclick="haSet('hermes')" title="Nous Research's agent: tools, memory, skills, on your own brain">⚕ Hermes agent</button>
+<button id=ha-comfyui onclick="haSet('comfyui')" title="ComfyUI: draw pictures, make video and 3D on your GPU (Studio tab)">🎨 ComfyUI</button>
+<button id=ha-blender onclick="haSet('blender')" title="Blender 3D (latest); agents can script it with blender_run">🧊 Blender</button>
 <span id=ha-mem class=g title="MONOLITH memory: one door to the memory database for every harness (127.0.0.1:8834)">🧠 memory…</span>
 <span class=g id=ha-note>checking…</span></div>
 <div id=ha-help class=g style="display:none;margin:.4em .2em 0;font-size:.85em;line-height:1.5"></div>
@@ -2473,6 +2489,11 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=g style="font-size:.85em">A real terminal on this computer (you, not root). Paste commands here; <code>sudo</code> asks for your password as usual. Only reachable from this computer.</div>
 <iframe id=f-term title="terminal" style="flex:1;width:100%;border:1px solid #30363d;border-radius:8px;background:#0d1117"></iframe>
 <div class=g id=term-note style="display:none">The terminal is not running. Update MONOLITH (it installs it), or: <code>sudo /opt/monolith/tools/monolith-term-setup</code></div></div></div>
+<div class=pane id=pane-studio><div style="display:flex;flex-direction:column;height:calc(100vh - 150px);padding:10px 14px;gap:6px">
+<div style="display:flex;gap:.5em;align-items:center;flex-wrap:wrap"><b style="color:#d2a8ff">🎨 STUDIO</b><span class=g id=st-note>ComfyUI: pictures, video and 3D on your own GPU. Pictures save to ~/Pictures/MONOLITH. Every agent can draw too (draw_image) and drive Blender (blender_run).</span>
+<span style="margin-left:auto"></span><input id=st-q placeholder="Quick draw: describe a picture" style="width:28em" onkeydown="if(event.key==='Enter')stDraw()"><button onclick="stDraw()">🖌 Draw</button></div>
+<iframe id=f-studio title="ComfyUI" style="flex:1;width:100%;border:1px solid #30363d;border-radius:8px;background:#0d1117"></iframe>
+<div class=g id=studio-off style="display:none">ComfyUI is off. Switch it on in the Harness tab (Add-ons → 🎨 ComfyUI). The first start installs it and starts downloading Z-Image-Turbo (about 21 GB).</div></div></div>
 <div class=pane id=pane-models><div class=mdl-wrap>
 <div class=mdl-head><b>🧬 MODELS</b><span class=g id=mdl-sub>looking…</span>
 <input id=mdl-q placeholder="filter installed…" oninput=mdlRender()>
@@ -2489,7 +2510,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">5.3</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">5.4</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2569,20 +2590,22 @@ el.innerHTML=s.plugins.map(p=>`<label style="display:flex;gap:.8em;align-items:f
 catch(e){el.textContent='could not read the harness state: '+e}}
 var HA=null;
 async function haLoad(){try{HA=await fetch('/addons/state').then(r=>r.json())}catch(e){return}if(!HA||HA.error){document.getElementById('ha-note').textContent=HA&&HA.error||'';return}
-for(const k of ['searxng','hermes']){const b=document.getElementById('ha-'+k),a=HA[k]||{};b.classList.toggle('act',!!(a.on&&a.running));b.classList.remove('busy')}
+for(const k of ['searxng','hermes','comfyui','blender']){const b=document.getElementById('ha-'+k),a=HA[k]||{};b.classList.toggle('act',!!(a.on&&a.running));b.classList.remove('busy')}
 fetch('/memory/state').then(r=>r.json()).then(m=>{const e=document.getElementById('ha-mem');e.textContent=m.ok?'🧠 memory connected':'🧠 memory offline';e.style.color=m.ok?'#3fb950':'#f85149';e.title=m.ok?'Every harness reads and writes memory through 127.0.0.1:8834 (skill: monolith-memory)':(m.error||'')+' : run  sudo monolith-memory setup'}).catch(()=>{});
-const sx=HA.searxng||{},he=HA.hermes||{};
-document.getElementById('ha-note').textContent=[sx.on?(sx.running?'search running':'search starting…'):'',he.on?(he.running?'Hermes running':'Hermes starting…'):'',HA.docker?'':'(web search needs Docker)'].filter(Boolean).join(' · ')||'both off';
+const sx=HA.searxng||{},he=HA.hermes||{},co=HA.comfyui||{},bl=HA.blender||{};for(const [k,a] of [['comfyui',co],['blender',bl]]){const b=document.getElementById('ha-'+k);if(b&&a.installing)b.classList.add('busy')}
+document.getElementById('ha-note').textContent=[sx.on?(sx.running?'search running':'search starting…'):'',he.on?(he.running?'Hermes running':'Hermes starting…'):'',co.installing?'ComfyUI installing…':co.on?(co.running?'ComfyUI running':'ComfyUI starting…'):'',bl.installing?'Blender installing…':bl.installed?'Blender ready':'',HA.docker?'':'(web search needs Docker)'].filter(Boolean).join(' · ')||'both off';
 const h=[];if(sx.on)h.push(`<b>Open WebUI web search:</b> Admin Settings → Web Search → engine <code>searxng</code>, query URL <code>${sx.url}/search?q=&lt;query&gt;</code>`);
 if(he.on&&he.key)h.push(`<b>Hermes in Open WebUI:</b> Admin Settings → Connections → OpenAI → ➕ URL <code>${he.url}</code>, key <code>${esc(he.key)}</code>. It shows up as a model you can pick.`);
 const hb=document.getElementById('ha-help');hb.innerHTML=h.join('<br>');hb.style.display=h.length?'block':'none'}
 async function haSet(k){const a=(HA||{})[k]||{},on=!a.on;if(on&&k==='hermes'&&!a.installed&&!confirm('Install Hermes (Nous Research) now? It downloads about 1 GB and takes a few minutes. It thinks with your own brain.'))return;
+if(on&&k==='comfyui'&&!a.installed&&!confirm('Install ComfyUI now? About 5 GB of software, then it downloads Z-Image-Turbo (about 21 GB) to draw with. Takes a while on your connection.'))return;
+if(on&&k==='blender'&&!a.installed&&!confirm('Install Blender (latest, about 400 MB)?'))return;
 document.getElementById('ha-'+k).classList.add('busy');toast(on?'⏳ switching '+k+' on…':'switching '+k+' off…');
 const r=await fetch('/addons/set',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify({name:k,on})}).then(r=>r.json()).catch(e=>({msg:String(e)}));toast(r.msg||'done');haLoad()}
 var HH=null;
 async function hhLoad(){try{HH=await fetch('/hands/state').then(r=>r.json())}catch(e){return}if(!HH||!HH.perms)return;
 const st=document.getElementById('hh-st');if(st)st.textContent=[HH.agent?'tools on':'tools OFF',HH.browser?'browser '+HH.browser:'browser off',HH.memory?'neural net on':'neural net OFF'].join(' · ')+' · for every harness and model (DSH and Hermes over MCP, Open WebUI as a tool, anything else: monolith-hands)';
-const L={read:'👁 See files',write:'✏ Write files',edit:'🩹 Edit files',move:'↔ Move files',delete:'🗑 Delete (to Trash)',commands:'⌨ Terminal',browser:'🌐 Browser'};
+const L={read:'👁 See files',write:'✏ Write files',edit:'🩹 Edit files',move:'↔ Move files',delete:'🗑 Delete (to Trash)',commands:'⌨ Terminal',browser:'🌐 Browser',studio:'🎨 Draw'};
 const pe=document.getElementById('hh-perm');if(pe&&!pe.contains(document.activeElement))pe.innerHTML=Object.keys(L).map(k=>`<label class=g>${L[k]} <select style="width:auto" onchange="hhSet('${k}',this.value)">${['allow','ask','off'].map(m=>`<option value=${m} ${HH.perms[k]===m?'selected':''}>${m==='allow'?'allowed':m==='ask'?'ask me':'off'}</option>`).join('')}</select></label>`).join('');
 const ta=document.getElementById('hh-cmds');if(ta&&document.activeElement!==ta)ta.value=(HH.perms.allow_commands||[]).join('\n');
 const w=HH.waiting||[],wb=document.getElementById('hh-wait');
@@ -2603,6 +2626,7 @@ const ws=(r.workers||[]).concat(r.verifier?[r.verifier]:[]);
 box.innerHTML=ws.map(w=>`<div style="margin:.4em 0 0 .8em"><b>${w.name==='verifier'?'@verifier':esc(w.name)}</b> <span class=g>${esc(w.role)} · ${esc(w.state||'')} ${w.model?'· '+esc(w.model):''} · ${(w.steps||[]).length} tool calls</span>${w.report?`<div style="white-space:pre-wrap;font-size:.9em;margin-top:.2em">${esc(w.report.slice(0,3000))}</div>`:''}</div>`).join('')+(r.answer?`<div style="margin:.5em 0 0 .8em;padding:.5em;border:1px solid #3fb95066;border-radius:6px"><b style="color:#7ee787">FINAL ANSWER</b><div style="white-space:pre-wrap">${esc(r.answer)}</div></div>`:'')}
 async function swGo(){const g=document.getElementById('sw-goal');if(!g.value.trim())return;const r=await hhPost('/swarm/start',{goal:g.value.trim()});toast(r.msg);if(r.id){g.value='';SWO=r.id}setTimeout(swLoad,1500)}
 setTimeout(swLoad,2000);setInterval(swLoad,10000);
+async function stDraw(){const q=document.getElementById('st-q');const p=q.value.trim();if(!p)return;toast('🖌 drawing… (first picture loads the model, about a minute)');const r=await hhPost('/studio/draw',{prompt:p});toast(r.msg||'done');if(r.ok){q.value='';const f=document.getElementById('f-studio');if(f.dataset.on)f.src=f.src}}
 async function hChat(which){if(HSTATE&&HSTATE.chat===which){toast('Already your chat app');return}
 const r=await fetch('/harness/chat',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify({which})}).then(r=>r.json());toast(r.msg);
 setTimeout(hLoad,1500);setTimeout(()=>{const fa=document.getElementById('f-ai');if(fa){fa.dataset.src=which==='dsh'?'/harness/open':'';}if(typeof go==='function')go()},4000)}
@@ -2956,7 +2980,7 @@ function tab(t){if(t==='eng'){LIBSEC='eng';t='lib'}CUR=t;try{localStorage.setIte
 document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('act',x.dataset.t===t));
 document.querySelectorAll('.pane').forEach(x=>x.classList.toggle('act',x.id==='pane-'+t));
 const f=document.getElementById('f-'+t);if(f&&!f.src)f.src=f.dataset.src;if(t==='art')setTimeout(artLoad,0);if(t==='music')setTimeout(()=>{muLoadStations();muRenderEq();muUI()},0);
-if(t==='term'){const f=document.getElementById('f-term');if(!f.dataset.on){f.dataset.on=1;const u=location.protocol+'//'+location.hostname+':7682/';fetch(u,{mode:'no-cors'}).then(()=>{f.src=u}).catch(()=>{document.getElementById('term-note').style.display='block'})}}if(t==='lib'){libSec(LIBSEC,true);libLoad()}if(t==='logs')loadLogs();if(t==='ai'&&window.NB&&NB&&document.getElementById('nb-chip').classList.contains('on'))NB.show();if(t==='harness'){hLoad();let hv='inst';try{hv=localStorage.getItem('mono-hview')||'inst'}catch(e){}hView(hv)}if(t==='bk')bkLoad();if(t==='neural'&&window.NN){if(!NN.loaded)nnLoad(false);NN.redraw=true;setTimeout(()=>{NN.redraw=true;if(NN.fitted)nnFit()},60)}if(t==='sys')nerd();if(t==='add')loadAdd();if(t==='dl'&&DL)renderDL(DL);if(t==='models')loadModels();history.replaceState(null,'','#'+t)}
+if(t==='studio'){const f=document.getElementById('f-studio');if(!f.dataset.on){const u=location.protocol+'//'+location.hostname+':8188/';fetch(u,{mode:'no-cors'}).then(()=>{f.dataset.on=1;f.src=u;document.getElementById('studio-off').style.display='none'}).catch(()=>{document.getElementById('studio-off').style.display='block'})}}if(t==='term'){const f=document.getElementById('f-term');if(!f.dataset.on){f.dataset.on=1;const u=location.protocol+'//'+location.hostname+':7682/';fetch(u,{mode:'no-cors'}).then(()=>{f.src=u}).catch(()=>{document.getElementById('term-note').style.display='block'})}}if(t==='lib'){libSec(LIBSEC,true);libLoad()}if(t==='logs')loadLogs();if(t==='ai'&&window.NB&&NB&&document.getElementById('nb-chip').classList.contains('on'))NB.show();if(t==='harness'){hLoad();let hv='inst';try{hv=localStorage.getItem('mono-hview')||'inst'}catch(e){}hView(hv)}if(t==='bk')bkLoad();if(t==='neural'&&window.NN){if(!NN.loaded)nnLoad(false);NN.redraw=true;setTimeout(()=>{NN.redraw=true;if(NN.fitted)nnFit()},60)}if(t==='sys')nerd();if(t==='add')loadAdd();if(t==='dl'&&DL)renderDL(DL);if(t==='models')loadModels();history.replaceState(null,'','#'+t)}
 var LOGBUF=[],LOGPAGE=0,LOGMORE=false,LOGSIG='',LOGBUSY=false;
 async function loadLogs(){try{const all=document.getElementById('allold').checked;LOGS=await fetch('/logs'+(all?'?all=1':'')).then(r=>r.json());let g='',h='';
 for(const l of LOGS){if(l.group!==g){g=l.group;h+=`<div class=lgrp>${esc(g)}</div>`}
@@ -3049,7 +3073,7 @@ document.querySelectorAll('.spark').forEach(c=>{const it=its.find(i=>i.key===c.d
 document.querySelectorAll('.pmap').forEach(c=>{const it=its.find(i=>i.key===c.dataset.k);pmap(c,it&&it.map,c.dataset.c)});
 stacked(document.getElementById('c-total'),its,d.total_hist)}
 
-try{tab(['ai','harness','lib','eng','art','music','neural','dash','sys','bk','dl','add','logs','models','term'].includes(T0)?T0:'ai');}catch(e){console.error(e)}
+try{tab(['ai','harness','lib','eng','art','music','neural','dash','sys','bk','dl','add','logs','models','term','studio'].includes(T0)?T0:'ai');}catch(e){console.error(e)}
 
 var ADD=null,OPENSET={},ARM={};
 async function loadAdd(){try{ADD=await fetch('/addons').then(r=>r.json());renderAdd()}catch(e){}}
@@ -6315,7 +6339,7 @@ NEEDLE = {"state": "off", "msg": "not started yet", "proc": None, "at": 0, "fail
           "last": None}
 _NEEDLE_LOCK = threading.Lock()
 NEEDLE_TABS = {"ai": "AI Chat", "harness": "Harness (DSH coding agent)", "lib": "Library", "eng": "Library > Engines (gasoline and diesel reference)", "art": "Artifacts", "music": "Music", "neural": "Neural Net",
-               "dash": "Dashboard", "sys": "System", "bk": "Backups", "dl": "Downloads", "add": "Add-ons", "logs": "Logs"}
+               "dash": "Dashboard", "sys": "System", "bk": "Backups", "dl": "Downloads", "add": "Add-ons", "logs": "Logs", "studio": "Studio (ComfyUI pictures)", "term": "Terminal", "models": "Models"}
 NEEDLE_STATS = ["cpu", "ram", "gpu", "vram", "disk", "temperature", "uptime", "models"]
 NEEDLE_FLOOR = float(os.environ.get("MONO_NEEDLE_FLOOR", "0.35"))   # suggest an ambiguous guess in the typed box
 # These routing hints are sent to the model. The dashboard separately checks the wording
@@ -7643,7 +7667,7 @@ class H(BaseHTTPRequestHandler):
                                          "an update is already running" if "already" in r.stderr else "could not start: " + r.stderr[-200:]}))
         if u == "/addons/set":
             name, on = str(body.get("name", "")), bool(body.get("on"))
-            if name not in ("searxng", "hermes"):
+            if name not in ("searxng", "hermes", "comfyui", "blender"):
                 return self.send(json.dumps({"msg": "unknown add-on"}))
             with ADDONS_LOCK:
                 r = addons_call(name, "on" if on else "off", timeout=3600)
@@ -7651,6 +7675,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps({"msg": r.get("msg") or r.get("error") or "done"}))
         if u == "/models/act":
             return self.send(json.dumps(models_act(body)))
+        if u == "/studio/draw":
+            return self.send(json.dumps(studio_draw(body)))
         if u == "/swarm/start":
             return self.send(json.dumps(swarm_start_ui(body)))
         if u in ("/hands/set", "/hands/approve", "/hands/do"):

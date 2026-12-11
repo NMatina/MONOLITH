@@ -5,6 +5,9 @@
   monolith-addons searxng on|off         private web search on 127.0.0.1:8888 (Docker)
   monolith-addons hermes on|off          Hermes agent on 127.0.0.1:8642, running on your brain
   monolith-addons hermes update          update Hermes to its latest release
+  monolith-addons comfyui on|off         ComfyUI (pictures, video, 3D) on 127.0.0.1:8188, models in ~/models/comfyui
+  monolith-addons comfyui update         update ComfyUI and its node packs
+  monolith-addons blender on|off         Blender (latest, from the snap store)
 
 Runs as root (Docker and the service need it); Hermes itself is installed and runs as the MONOLITH user.
 Both use only this computer: SearXNG asks search engines for you, Hermes thinks with your own brain.
@@ -39,6 +42,16 @@ HERMES_HOME = os.path.join(UHOME, ".hermes")
 HERMES_PORT = 8642
 UNIT = "/etc/systemd/system/monolith-hermes.service"
 INSTALLER = "https://hermes-agent.nousresearch.com/install.sh"
+DATA = C.get("MONO_DATA") or os.path.join(UHOME, "monolith")
+COMFY = os.path.join(DATA, "apps", "ComfyUI")
+COMFY_PORT = 8188
+COMFY_MODELS = os.path.join(UHOME, "models", "comfyui")
+COMFY_OUT = os.path.join(UHOME, "Pictures", "MONOLITH")
+COMFY_UNIT = "/etc/systemd/system/monolith-comfyui.service"
+# PyTorch built with CUDA 12.6 still covers Volta (the V100s, sm_70) as well as the 3050 (sm_86)
+TORCH_INDEX = "https://download.pytorch.org/whl/cu126"
+COMFY_NODES = {"ComfyUI-Manager": "https://github.com/Comfy-Org/ComfyUI-Manager",
+               "ComfyUI-GGUF": "https://github.com/city96/ComfyUI-GGUF"}
 
 
 def run(cmd, user=False, check=False, timeout=1800, **kw):
@@ -231,13 +244,167 @@ def hermes_update():
     return {"msg": "Hermes updated" if r.returncode == 0 else "update failed: " + (r.stderr or r.stdout).strip()[-300:]}
 
 
+def comfyui_running():
+    return http_ok("http://127.0.0.1:%d/system_stats" % COMFY_PORT)
+
+
+def comfyui_paths():
+    """ComfyUI looks for models in ~/models/comfyui (and MiniMax H3 in ~/models/minimax-h3)."""
+    for d in ("checkpoints", "diffusion_models", "text_encoders", "vae", "loras", "clip_vision", "upscale_models", "controlnet", "unet"):
+        os.makedirs(os.path.join(COMFY_MODELS, d), exist_ok=True)
+    os.makedirs(COMFY_OUT, exist_ok=True)
+    y = ("monolith:\n    base_path: %s\n" % COMFY_MODELS + "".join("    %s: %s/\n" % (d, d) for d in
+         ("checkpoints", "diffusion_models", "text_encoders", "vae", "loras", "clip_vision", "upscale_models", "controlnet", "unet")) +
+         "minimax_h3:\n    base_path: %s\n    loras: turbo/\n" % os.path.join(UHOME, "models", "minimax-h3"))
+    with open(os.path.join(COMFY, "extra_model_paths.yaml"), "w") as f:
+        f.write(y)
+    for path in (COMFY_MODELS, COMFY_OUT, os.path.join(COMFY, "extra_model_paths.yaml")):
+        chown(path)
+    for root, dirs, _ in os.walk(COMFY_MODELS):
+        for d in dirs:
+            chown(os.path.join(root, d))
+
+
+def comfyui_install():
+    os.makedirs(os.path.dirname(COMFY), exist_ok=True)
+    chown(os.path.dirname(COMFY))
+    if not os.path.isdir(os.path.join(COMFY, ".git")):
+        run(["git", "clone", "--depth", "1", "https://github.com/comfyanonymous/ComfyUI", COMFY], user=True, check=True, timeout=1800)
+    py = os.path.join(COMFY, "venv", "bin", "python")
+    if not os.path.exists(py):
+        if run(["python3", "-m", "venv", os.path.join(COMFY, "venv")], user=True).returncode:
+            run(["apt-get", "install", "-y", "python3-venv"], timeout=1800)
+            run(["python3", "-m", "venv", os.path.join(COMFY, "venv")], user=True, check=True)
+    pip = [py, "-m", "pip", "install", "-q", "--disable-pip-version-check"]
+    if run([py, "-c", "import torch"], user=True).returncode:
+        run(pip + ["torch", "torchvision", "torchaudio", "--index-url", TORCH_INDEX], user=True, check=True, timeout=7200)
+    run(pip + ["-r", os.path.join(COMFY, "requirements.txt")], user=True, check=True, timeout=3600)
+    for name, url in COMFY_NODES.items():
+        dest = os.path.join(COMFY, "custom_nodes", name)
+        if not os.path.isdir(dest):
+            run(["git", "clone", "--depth", "1", url, dest], user=True, timeout=600)
+        req = os.path.join(dest, "requirements.txt")
+        if os.path.exists(req):
+            run(pip + ["-r", req], user=True, timeout=1800)
+
+
+# Z-Image-Turbo (Alibaba Tongyi-MAI, 6B, Apache-2.0): a strong picture model that also runs (slowly) on a 6 GB card
+STARTER = ("Comfy-Org/Z-Image-Turbo", [("split_files/diffusion_models/z_image_turbo_bf16.safetensors", "diffusion_models"),
+                                      ("split_files/text_encoders/qwen_3_4b.safetensors", "text_encoders"),
+                                      ("split_files/vae/ae.safetensors", "vae")])
+
+
+def comfyui_starter_models():
+    """Start downloading the starter picture model if it is not here yet (the Models tab shows it)."""
+    repo, files = STARTER
+    missing = [(f, d) for f, d in files if not os.path.exists(os.path.join(COMFY_MODELS, d, os.path.basename(f)))]
+    if not missing:
+        return ""
+    tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "monolith-models")
+    specs = ["%s=%s/%s" % (f, d, os.path.basename(f)) for f, d in missing]
+    r = run([tool, "get", repo, COMFY_MODELS] + specs, user=True, timeout=120)
+    return "; downloading Z-Image-Turbo to draw with (Models tab)" if r.returncode == 0 else "; could not start the picture model download: " + (r.stderr or r.stdout).strip()[-200:]
+
+
+def comfyui(on):
+    if not on:
+        run(["systemctl", "disable", "--now", "monolith-comfyui"])
+        save_settings(comfyui=False)
+        return {"msg": "ComfyUI stopped (still installed; switch it on again any time)"}
+    comfyui_install()
+    comfyui_paths()
+    with open(COMFY_UNIT, "w") as f:
+        f.write("""[Unit]
+Description=MONOLITH ComfyUI: pictures, video and 3D on this computer (127.0.0.1:%d)
+After=network-online.target
+
+[Service]
+User=%s
+Environment=HOME=%s
+WorkingDirectory=%s
+ExecStart=%s/venv/bin/python main.py --listen 127.0.0.1 --port %d --output-directory %s --enable-cors-header http://monolith
+Restart=on-failure
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
+""" % (COMFY_PORT, USER, UHOME, COMFY, COMFY, COMFY_PORT, COMFY_OUT))
+    run(["systemctl", "daemon-reload"])
+    run(["systemctl", "enable", "monolith-comfyui"])
+    run(["systemctl", "restart", "monolith-comfyui"])
+    save_settings(comfyui=True)
+    got = comfyui_starter_models()
+    for _ in range(60):
+        if comfyui_running():
+            return {"msg": "ComfyUI on at http://127.0.0.1:%d (Studio tab); pictures go to %s%s" % (COMFY_PORT, COMFY_OUT, got)}
+        time.sleep(2)
+    return {"msg": "ComfyUI is starting (see: journalctl -u monolith-comfyui)"}
+
+
+def comfyui_update():
+    if not os.path.isdir(os.path.join(COMFY, ".git")):
+        sys.exit("ComfyUI is not installed")
+    run(["git", "-C", COMFY, "pull", "--ff-only"], user=True, timeout=600)
+    for name in COMFY_NODES:
+        d = os.path.join(COMFY, "custom_nodes", name)
+        if os.path.isdir(d):
+            run(["git", "-C", d, "pull", "--ff-only"], user=True, timeout=600)
+    comfyui_install()
+    run(["systemctl", "restart", "monolith-comfyui"])
+    return {"msg": "ComfyUI updated"}
+
+
+def blender_path():
+    for p in ("/snap/bin/blender", "/usr/bin/blender", "/usr/local/bin/blender"):
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def blender(on):
+    if not on:
+        if os.path.exists("/snap/bin/blender"):
+            run(["snap", "remove", "blender"], timeout=1800)
+        save_settings(blender=False)
+        return {"msg": "Blender removed"}
+    if not blender_path():
+        r = run(["snap", "install", "blender", "--classic"], timeout=3600)
+        if r.returncode and not blender_path():
+            run(["apt-get", "install", "-y", "blender"], timeout=3600)
+    if not blender_path():
+        sys.exit("Blender did not install")
+    save_settings(blender=True)
+    v = run([blender_path(), "--version"], timeout=120).stdout.splitlines()[:1]
+    return {"msg": "Blender ready: %s" % (v[0] if v else blender_path())}
+
+
+def background(name):
+    unit = "monolith-addon-" + name
+    if run(["systemctl", "is-active", unit]).stdout.strip() == "active":
+        return {"msg": "%s is already installing (journalctl -u %s)" % (name, unit)}
+    r = run(["systemd-run", "--unit=" + unit, "--collect", "--quiet", "--setenv=MONO_ADDON_BG=1",
+             "--setenv=MONO_USER=" + USER, "--setenv=MONO_HOME=" + UHOME, os.path.realpath(__file__), name, "on"])
+    if r.returncode:
+        return {"msg": "could not start the install: " + (r.stderr or r.stdout).strip()[-200:]}
+    return {"msg": "Installing %s in the background (%s). The button turns on when it is ready; progress: journalctl -u %s" % (
+        name, "about 5 GB, then Z-Image-Turbo about 21 GB" if name == "comfyui" else "about 400 MB", unit)}
+
+
+def installing(name):
+    return run(["systemctl", "is-active", "monolith-addon-" + name]).stdout.strip() == "active"
+
+
 def state():
     s = settings()
     sx = {"on": bool(s.get("searxng")), "running": searxng_running(), "url": SX_URL}
     active = run(["systemctl", "is-active", "monolith-hermes"]).stdout.strip() == "active"
     he = {"on": bool(s.get("hermes")), "installed": os.path.exists(HERMES), "running": active,
           "url": "http://127.0.0.1:%d/v1" % HERMES_PORT, "key": hermes_key()}
-    return {"searxng": sx, "hermes": he, "docker": bool(docker())}
+    co = {"on": bool(s.get("comfyui")), "installing": installing("comfyui"), "installed": os.path.isdir(os.path.join(COMFY, ".git")), "running": comfyui_running(),
+          "url": "http://127.0.0.1:%d" % COMFY_PORT, "models": COMFY_MODELS, "out": COMFY_OUT}
+    bl = {"on": bool(s.get("blender")), "installing": installing("blender"), "installed": bool(blender_path()), "running": bool(blender_path()), "path": blender_path()}
+    return {"searxng": sx, "hermes": he, "comfyui": co, "blender": bl, "docker": bool(docker())}
 
 
 def main(a):
@@ -249,6 +416,15 @@ def main(a):
         out = hermes(a[1] == "on")
     elif a[0] == "hermes" and a[1:] == ["update"]:
         out = hermes_update()
+    elif a[0] in ("comfyui", "blender") and a[1:] == ["on"] and not os.environ.get("MONO_ADDON_BG") and not (
+            os.path.isdir(os.path.join(COMFY, ".git")) if a[0] == "comfyui" else blender_path()):
+        out = background(a[0])  # first install: hours on a slow line, so it runs on its own
+    elif a[0] == "comfyui" and len(a) == 2 and a[1] in ("on", "off"):
+        out = comfyui(a[1] == "on")
+    elif a[0] == "comfyui" and a[1:] == ["update"]:
+        out = comfyui_update()
+    elif a[0] == "blender" and len(a) == 2 and a[1] in ("on", "off"):
+        out = blender(a[1] == "on")
     else:
         sys.exit(__doc__)
     print(json.dumps(out, indent=1))

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Install the MONOLITH browser (Playwright + Chromium in MONOLITH's own folder) and start it. Root only; safe to run again.
+set -u
+[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+PREFIX=${PREFIX:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}
+B="$PREFIX/browser"; V="$B/venv"
+export PLAYWRIGHT_BROWSERS_PATH="$B/ms-playwright"
+mkdir -p "$B"
+if [ ! -x "$V/bin/python" ]; then
+    python3 -m venv "$V" 2>/dev/null || { DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv >/dev/null 2>&1; python3 -m venv "$V"; } || { echo "could not make the browser venv"; exit 1; }
+fi
+"$V/bin/python" -c 'import playwright' 2>/dev/null || "$V/bin/pip" install -q --disable-pip-version-check playwright || { echo "could not install Playwright"; exit 1; }
+if ! ls -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium-* >/dev/null 2>&1 || [ "${1:-}" = --update ]; then
+    "$V/bin/playwright" install --with-deps chromium >/dev/null 2>&1 || "$V/bin/playwright" install chromium || { echo "could not download Chromium"; exit 1; }
+fi
+chmod -R a+rX "$B"
+[ -f /etc/systemd/system/monolith-browser.service ] || { echo "monolith-browser.service is not installed yet"; exit 1; }
+systemctl daemon-reload
+systemctl enable monolith-browser >/dev/null 2>&1
+systemctl restart monolith-browser
+echo "browser on http://127.0.0.1:${MONOLITH_BROWSER_PORT:-8835}"

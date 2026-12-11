@@ -49,13 +49,19 @@ Space: NVMe ~387 GB free minus ~115 GB still coming = ~270 GB left. SLOW 272 GB 
 7. Switch on Hermes (Harness tab, ADD-ONS), then `hermes pm install chromium` for its browser tools.
 
 ## Memory (the "brain" database)
-- Supabase on 127.0.0.1:8000 holds the memories (facts, rules, links). Reached by every harness through **monolith-memory** on 127.0.0.1:8834 (4.0): `/search`, `/boot`, `/recent`, `POST /remember`, `POST /forget`; MCP via `monolith-memory mcp`.
+- Supabase on 127.0.0.1:8000 holds the memories (facts, neurons, synapses with weights). Reached by every harness through **monolith-memory** on 127.0.0.1:8834: `/search`, `/recall` (spreads along synapses), `/neuron`, `/overview`, `/boot`, `/recent`; `POST /remember /forget /fact /neuron /link /reinforce /cofire` (4.5).
 - Skill `monolith-memory` installed in ~/.dsh/skills and ~/.agents/skills; Hermes gets it at the first update after Hermes is switched on.
 - The key lives in ~/.config/monolith/memory.json (copied from Open WebUI's monolith_brain tool), so memory works whatever the chat app is.
 
 ## Harnesses
 - Open WebUI, DeepSeek Harness (DSH), Hermes (add-on, needs 64K context), MONOLITH agent.
 - Web search: SearXNG add-on on 127.0.0.1:8888.
+
+## MONOLITH Hands (4.5): same hands and brain for every harness and model
+- One tool set (agent on 8832): terminal, every file, real browser (8835), web search, neural net (recall with synapse spreading, write, link, reinforce, cofire), dashboard tabs/music/visualizers/themes, offline library.
+- Doors: MCP (`monolith-agent.py mcp`) in DSH's profile and Hermes' config; Open WebUI tool "MONOLITH Hands" on every MONOLITH model; OpenAPI; `monolith-hands call` from any shell; skill monolith-hands + global AGENTS.md.
+- Permissions: Harness tab > HANDS (allowed / ask me / off per area, command allow-list, approvals with "always allow"). Defaults: see and search everything; write, edit, move, delete and non-basic commands ask; browser allowed; passwords never typed.
+- Next: Gemini-Neon-style swarm on top of Hands (proposed, waiting for Nick).
 
 ## Watching (not yet)
 - **Ciru Qwen4-35B MASTERCLASS 6.0** (ciruai): fast on AMD Strix Halo through its own Loom engine. Today's build is below 8-bit with heavy speculative decoding; a Q8 edition is promised. Check again when the Q8 is out and whether Loom runs on NVIDIA/V100.

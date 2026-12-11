@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""MONOLITH agent tools: web search, web pages, a terminal and your files, for the MONOLITH chat.
+"""MONOLITH Hands: the terminal, every file, a real browser, web search and the shared memory, for every harness and model.
 
   monolith-agent.py serve     OpenAPI tool server on 127.0.0.1:8832 (add it to Open WebUI as a tool server)
   monolith-agent.py token     print the bearer token Open WebUI needs
+  monolith-agent.py mcp       the same tools as an MCP server on stdio (DSH, Hermes, Claude Code, any MCP harness)
+  monolith-agent.py call T J  run tool T with JSON arguments J from any shell (monolith-hands call ...)
+  monolith-agent.py tools     list the tools
   monolith-agent.py link      (root) hand these tools to Open WebUI's MONOLITH models, no copy-paste of keys
 
 Runs as the desktop user, never as root, so it can do what you can do and nothing more.
@@ -10,6 +13,7 @@ Anything that touches security (sudo, keys, passwords, SSH, firewall, opening po
 or money (payments, purchases, wallets, banking) is NOT run: it is held in the dashboard until you approve it.
 Stdlib only.
 """
+import glob
 import html
 import html.parser
 import json
@@ -191,13 +195,16 @@ def fetch_url(url, max_chars=12000):
 
 
 def run_command(command, timeout=120, cwd=""):
-    """Run a shell command on this computer, as you. Security or money commands wait for you's approval."""
+    """Run a bash command on this computer, as the user (git, builds, scripts, anything). Commands the user has not
+    allowed wait for approval in the MONOLITH dashboard; read-only basics (ls, cat, grep, find, git status/log/diff...) run at once."""
     cmd = str(command or "").strip()
     if not cmd:
         return "no command given"
-    why = gate(cmd)
-    if why:
-        return hold(cmd, "agent wants to run a command", why)
+    verdict, why = command_verdict(cmd)
+    if verdict == "deny":
+        return "NOT RUN: " + why
+    if verdict == "ask":
+        return hold(cmd if not cwd else f"cd {sh_quote(cwd)} && {cmd}", "agent wants to run a command", why)
     t = max(1, min(int(timeout or 120), 1800))
     wd = os.path.expanduser(cwd) if cwd else HOME
     try:
@@ -213,7 +220,9 @@ def _path(p):
 
 
 def read_file(path, start=1, count=400):
-    """Read a text file with line numbers (any file you can read)."""
+    """Read a text file anywhere on the computer, with line numbers."""
+    if perms()["read"] == "off":
+        return "reading files is switched off in the MONOLITH dashboard (Harness > Hands)"
     p = _path(path)
     if PROTECTED_PATHS.search(p):
         return "that file holds keys or MONOLITH's own guardrails; ask your user to open it"
@@ -226,21 +235,16 @@ def read_file(path, start=1, count=400):
 
 
 def write_file(path, content, append=False):
-    """Create, overwrite or append to a file in your home folder."""
+    """Create, overwrite or append to a text file (waits for approval unless the user allowed writing)."""
     p = _path(path)
-    if not (p == HOME or p.startswith(HOME + os.sep)):
-        return "I can only write inside your home folder; for system files, use run_command (it may need you's approval)"
-    if PROTECTED_PATHS.search(p):
-        return hold(f"write {len(str(content))} characters to {p}", "agent wants to change a protected file",
-                    ["security: protected file " + p.replace(HOME, "~")])
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "a" if append else "w") as f:
-        f.write(str(content))
-    return f"{'appended to' if append else 'wrote'} {p} ({len(str(content))} characters)"
+    return file_op("write", {"path": p, "content": str(content), "append": bool(append)},
+                   f"{'append to' if append else 'write'} {p.replace(HOME, '~')} ({len(str(content))} characters)")
 
 
 def list_dir(path="~"):
-    """List a folder: kind, size and name of each entry."""
+    """List any folder on the computer: kind, size and name of each entry."""
+    if perms()["read"] == "off":
+        return "reading files is switched off in the MONOLITH dashboard (Harness > Hands)"
     p = _path(path)
     rows = []
     for n in sorted(os.listdir(p))[:500]:
@@ -269,33 +273,520 @@ def check_approval(id):
     return f"{it.get('state', '?').upper()}" + (f"\n{it['result']}" if it.get("result") else "")
 
 
+# ---------- permissions (Harness > Hands in the dashboard edits this file) ----------
+CONF_DIR = os.environ.get("MONOLITH_CONF", f"{HOME}/.config/monolith")
+HANDS_FILE = f"{CONF_DIR}/hands.json"
+PENDING = f"{STATE}/pending"
+SAFE_COMMANDS = [
+    "ls", "ll", "cat", "head", "tail", "less", "more", "grep", "egrep", "rg", "find", "fd", "locate", "pwd", "echo", "printf",
+    "wc", "file", "stat", "tree", "du", "df", "free", "uname", "date", "whoami", "id", "hostname", "which", "type", "whereis",
+    "ps", "pgrep", "uptime", "nvidia-smi", "lsblk", "lscpu", "lspci", "lsusb", "sensors", "ip a", "ip addr", "ip route",
+    "git status", "git log", "git diff", "git show", "git branch", "git remote", "git rev-parse", "git ls-files", "git blame",
+    "git tag", "git describe", "git config --get", "git stash list", "sort", "uniq", "cut", "tr", "jq", "column", "realpath",
+    "readlink", "basename", "dirname", "md5sum", "sha256sum", "diff", "cmp", "journalctl", "systemctl status",
+    "systemctl is-active", "systemctl list-units", "docker ps", "python3 --version", "node --version", "env", "printenv",
+    "monolith models list", "monolith-memory search", "monolith-memory boot", "monolith-memory recent", "cd", "true", "test",
+]
+RISKY_FLAGS = re.compile(r"(\s-delete\b|\s-exec\b|\s-execdir\b|\s-ok\b|\s-fprint|\s-D\b|\s--delete\b|\s-d\s|\s--force\b|\s-f\b)")
+DEFAULT_PERMS = {"read": "allow", "write": "ask", "edit": "ask", "move": "ask", "delete": "ask", "commands": "ask",
+                 "browser": "allow", "allow_commands": SAFE_COMMANDS,
+                 "deny_commands": ["rm -rf /", "rm -rf ~", "rm -rf $HOME", "mkfs", "dd if=", ":(){", "shutdown", "reboot", "poweroff",
+                                   "chmod -R 777 /", "> /dev/sd", "of=/dev/"]}
+MODES = ("allow", "ask", "off")
+
+
+def perms():
+    p = json.loads(json.dumps(DEFAULT_PERMS))
+    try:
+        mine = json.load(open(HANDS_FILE))
+        for k, v in mine.items():
+            if k in ("allow_commands", "deny_commands") and isinstance(v, list):
+                p[k] = [str(x).strip() for x in v if str(x).strip()]
+            elif k in p and v in MODES:
+                p[k] = v
+    except (OSError, ValueError):
+        pass
+    return p
+
+
+def sh_quote(s):
+    return "'" + str(s).replace("'", "'\"'\"'") + "'"
+
+
+def command_verdict(cmd):
+    """allow / ask / deny, and why."""
+    p = perms()
+    low = re.sub(r"\s+", " ", cmd.strip())
+    for d in p["deny_commands"]:
+        if d and d in low:
+            return "deny", f"'{d}' is on the never-run list"
+    if p["commands"] == "off":
+        return "deny", "the terminal is switched off in the MONOLITH dashboard (Harness > Hands)"
+    why = gate(cmd)
+    if why:
+        return "ask", why
+    if p["commands"] == "allow":
+        return "allow", []
+    rest = re.sub(r"\d?>\s*/dev/null|2>&1|&>\s*/dev/null", "", low)
+    if re.search(r"`|\$\(|>|<\(|\bsudo\b|\beval\b|\bxargs\b", rest):
+        return "ask", ["not on the allowed list: writes, substitutions or xargs"]
+    for seg in re.split(r"\|\||&&|;|\||\n|&", rest):
+        seg = seg.strip()
+        if not seg:
+            continue
+        if RISKY_FLAGS.search(" " + seg) and not seg.startswith(("grep", "rg", "cut", "sort", "head", "tail", "git log", "git diff", "date", "df", "du", "ls")):
+            return "ask", [f"not on the allowed list: {seg[:80]}"]
+        if not any(seg == a or seg.startswith(a + " ") for a in p["allow_commands"]):
+            return "ask", [f"not on the allowed list: {seg.split()[0] if seg.split() else seg}"]
+    return "allow", []
+
+
+def file_op(kind, args, desc):
+    """Do a file change now, or stage it and hold it for approval, per Hands permissions."""
+    mode = perms()[{"write": "write", "copy": "write", "mkdir": "write", "edit": "edit", "move": "move", "delete": "delete"}[kind]]
+    for k in ("path", "src", "dst"):
+        if k in args and PROTECTED_PATHS.search(args[k]):
+            mode = "ask" if mode != "off" else "off"
+    if mode == "off":
+        return f"NOT DONE: {kind} is switched off in the MONOLITH dashboard (Harness > Hands)"
+    if mode == "allow":
+        return do_file_op(kind, args)
+    os.makedirs(PENDING, mode=0o700, exist_ok=True)
+    rid = secrets.token_hex(6)
+    with open(os.path.join(PENDING, rid + ".json"), "w") as f:
+        json.dump({"kind": kind, "args": args, "desc": desc}, f)
+    return hold(f"{sys.executable} {os.path.realpath(__file__)} apply {rid}", "agent wants to " + desc, [desc])
+
+
+def _trash(p):
+    if subprocess.run(["gio", "trash", p], capture_output=True).returncode == 0:
+        return "moved to the Trash (restore it from Files > Trash)"
+    t = os.path.join(HOME, ".local/share/Trash")
+    os.makedirs(f"{t}/files", exist_ok=True)
+    os.makedirs(f"{t}/info", exist_ok=True)
+    base = os.path.basename(p.rstrip("/")) or "item"
+    name, n = base, 1
+    while os.path.exists(f"{t}/files/{name}"):
+        n += 1
+        name = f"{base}.{n}"
+    with open(f"{t}/info/{name}.trashinfo", "w") as f:
+        f.write(f"[Trash Info]\nPath={urllib.parse.quote(p)}\nDeletionDate={__import__('time').strftime('%Y-%m-%dT%H:%M:%S')}\n")
+    os.rename(p, f"{t}/files/{name}")
+    return "moved to the Trash (restore it from Files > Trash)"
+
+
+def do_file_op(kind, a):
+    import shutil
+    if kind == "write":
+        os.makedirs(os.path.dirname(a["path"]) or "/", exist_ok=True)
+        with open(a["path"], "a" if a.get("append") else "w") as f:
+            f.write(a["content"])
+        return f"{'appended to' if a.get('append') else 'wrote'} {a['path']} ({len(a['content'])} characters)"
+    if kind == "edit":
+        text = open(a["path"], errors="strict").read()
+        n = text.count(a["old"])
+        if n != 1:
+            return f"NOT CHANGED: the old text appears {n} times in {a['path']}; give a longer, unique piece"
+        with open(a["path"], "w") as f:
+            f.write(text.replace(a["old"], a["new"], 1))
+        return f"edited {a['path']}"
+    if kind == "move":
+        dst = a["dst"]
+        if os.path.isdir(dst):
+            dst = os.path.join(dst, os.path.basename(a["src"].rstrip("/")))
+        if os.path.exists(dst):
+            return f"NOT MOVED: {dst} already exists"
+        shutil.move(a["src"], dst)
+        return f"moved {a['src']} -> {dst}"
+    if kind == "copy":
+        dst = a["dst"]
+        if os.path.isdir(dst):
+            dst = os.path.join(dst, os.path.basename(a["src"].rstrip("/")))
+        if os.path.exists(dst):
+            return f"NOT COPIED: {dst} already exists"
+        (shutil.copytree if os.path.isdir(a["src"]) else shutil.copy2)(a["src"], dst)
+        return f"copied {a['src']} -> {dst}"
+    if kind == "mkdir":
+        os.makedirs(a["path"], exist_ok=True)
+        return f"folder ready: {a['path']}"
+    if kind == "delete":
+        if not os.path.lexists(a["path"]):
+            return f"nothing at {a['path']}"
+        return f"{a['path']}: " + _trash(a["path"])
+    return "unknown file operation"
+
+
+def apply_pending(rid):
+    """Run one approved, staged change (called by the approval list)."""
+    if not re.fullmatch(r"[0-9a-f]{12}", rid or ""):
+        return "bad id"
+    f = os.path.join(PENDING, rid + ".json")
+    try:
+        job = json.load(open(f))
+    except (OSError, ValueError):
+        return "that change is gone (already done or cancelled)"
+    os.remove(f)
+    if job["kind"] == "browser":
+        return browser_call(job["args"]["action"], job["args"]["body"])
+    return do_file_op(job["kind"], job["args"])
+
+
+def edit_file(path, old, new):
+    """Replace one exact, unique piece of text in a file (waits for approval unless the user allowed editing)."""
+    p = _path(path)
+    if not os.path.isfile(p):
+        return f"no such file: {p}"
+    try:
+        n = open(p, errors="strict").read().count(str(old))
+    except UnicodeDecodeError:
+        return "that is not a text file"
+    if n != 1:
+        return f"the old text appears {n} times in {p}; give a longer, unique piece (copy it exactly from read_file)"
+    return file_op("edit", {"path": p, "old": str(old), "new": str(new)}, f"edit {p.replace(HOME, '~')}")
+
+
+def move_path(src, dst):
+    """Move or rename a file or folder (waits for approval unless the user allowed moving)."""
+    a, b = _path(src), _path(dst)
+    if not os.path.lexists(a):
+        return f"nothing at {a}"
+    return file_op("move", {"src": a, "dst": b}, f"move {a.replace(HOME, '~')} to {b.replace(HOME, '~')}")
+
+
+def copy_path(src, dst):
+    """Copy a file or folder (counts as writing)."""
+    a, b = _path(src), _path(dst)
+    if not os.path.lexists(a):
+        return f"nothing at {a}"
+    return file_op("copy", {"src": a, "dst": b}, f"copy {a.replace(HOME, '~')} to {b.replace(HOME, '~')}")
+
+
+def make_folder(path):
+    """Create a folder (counts as writing)."""
+    p = _path(path)
+    return file_op("mkdir", {"path": p}, f"create the folder {p.replace(HOME, '~')}")
+
+
+def delete_path(path):
+    """Delete a file or folder by moving it to the Trash, so it can be restored (waits for approval unless the user allowed deleting)."""
+    p = os.path.abspath(os.path.expanduser(str(path or "")))
+    if p in ("/", HOME) or not os.path.lexists(p):
+        return "refusing" if p in ("/", HOME) else f"nothing at {p}"
+    return file_op("delete", {"path": p}, f"delete {p.replace(HOME, '~')} (to the Trash)")
+
+
+SKIP_DIRS = ["/proc", "/sys", "/dev", "/run", "/snap", "/tmp/.X11-unix", "/var/lib/docker", "/var/snap"]
+
+
+def search_files(name="", text="", path="/", max_results=100):
+    """Find files anywhere on the computer by part of their name and/or by text inside them."""
+    if perms()["read"] == "off":
+        return "reading files is switched off in the MONOLITH dashboard (Harness > Hands)"
+    root = _path(path or "/")
+    n = max(1, min(int(max_results or 100), 500))
+    name, text = str(name or "").strip(), str(text or "").strip()
+    if not name and not text:
+        return "give part of a file name, some text to look for, or both"
+    prune = []
+    for d in SKIP_DIRS:
+        prune += ["-path", d, "-o"]
+    cmd = ["find", root, "(", *prune[:-1], ")", "-prune", "-o", "-type", "f"]
+    if name:
+        cmd += ["-iname", f"*{name}*"]
+    cmd += ["-print"]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+        files = [f for f in p.stdout.splitlines() if f]
+    except subprocess.TimeoutExpired as e:
+        files = [f for f in (e.stdout or b"").decode(errors="replace").splitlines() if f]
+    if not text:
+        return f"{len(files)} found under {root}" + (f" (first {n})" if len(files) > n else "") + ":\n" + "\n".join(files[:n])
+    hits = []
+    if name:
+        for f in files[:5000]:
+            r = subprocess.run(["grep", "-IlsF", "-e", text, f], capture_output=True, text=True)
+            if r.stdout.strip():
+                hits.append(f)
+            if len(hits) >= n:
+                break
+    else:
+        ex = []
+        for d in SKIP_DIRS:
+            ex += ["--exclude-dir", os.path.basename(d)] if root != "/" else []
+        try:
+            r = subprocess.run(["grep", "-rIlsF", *ex, "-e", text, root] if root != "/" else
+                               ["grep", "-rIlsF", "-e", text, *[d for d in glob.glob("/*") if d not in SKIP_DIRS and os.path.isdir(d)]],
+                               capture_output=True, text=True, timeout=120)
+            hits = r.stdout.splitlines()[:n]
+        except subprocess.TimeoutExpired as e:
+            hits = (e.stdout or b"").decode(errors="replace").splitlines()[:n]
+    return f"{len(hits)} files contain {text!r}" + (" (stopped early)" if len(hits) >= n else "") + ":\n" + "\n".join(hits)
+
+
+# ---------- the browser (tools/monolith-browser, one real Chromium shared by every harness) ----------
+BROWSER = os.environ.get("MONOLITH_BROWSER_URL", "http://127.0.0.1:8835")
+
+
+def browser_call(action, body):
+    try:
+        req = urllib.request.Request(f"{BROWSER}/{action}", data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + token()})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            out = json.load(r)
+    except Exception as e:
+        return f"the MONOLITH browser is not answering ({type(e).__name__}: {e}). On the computer: systemctl status monolith-browser"
+    return out.get("text") or out.get("error") or json.dumps(out)[:4000]
+
+
+def _browse(action, body, desc):
+    mode = perms()["browser"]
+    if mode == "off":
+        return "the browser is switched off in the MONOLITH dashboard (Harness > Hands)"
+    why = gate(" ".join(str(v) for v in body.values()))
+    if mode == "ask" or why:
+        os.makedirs(PENDING, mode=0o700, exist_ok=True)
+        rid = secrets.token_hex(6)
+        with open(os.path.join(PENDING, rid + ".json"), "w") as f:
+            json.dump({"kind": "browser", "args": {"action": action, "body": body}, "desc": desc}, f)
+        return hold(f"{sys.executable} {os.path.realpath(__file__)} apply {rid}", "agent wants to " + desc, why or [desc])
+    return browser_call(action, body)
+
+
+def browser_open(url):
+    """Open a web page in MONOLITH's browser (a real Chromium you can watch). Returns the page text and numbered [refs] for links, buttons and fields."""
+    return _browse("open", {"url": str(url)}, f"open {url} in the browser")
+
+
+def browser_look():
+    """Read the current browser page again: text plus numbered [refs] for everything you can click or type into."""
+    return _browse("snapshot", {}, "read the browser page")
+
+
+def browser_click(ref="", text=""):
+    """Click a link or button on the current page by its [ref] number from browser_look, or by its visible text."""
+    return _browse("click", {"ref": str(ref or ""), "text": str(text or "")}, f"click {ref or text} in the browser")
+
+
+def browser_type(ref, text, submit=False):
+    """Type into a field on the current page by its [ref] number (never passwords or card numbers; the user types those). submit presses Enter."""
+    return _browse("type", {"ref": str(ref), "text": str(text), "submit": bool(submit)}, f"type into field {ref} in the browser")
+
+
+def browser_key(key):
+    """Press a key in the browser, like Enter, Escape, Tab, ArrowDown, PageDown."""
+    return _browse("press", {"key": str(key)}, f"press {key} in the browser")
+
+
+def browser_scroll(direction="down"):
+    """Scroll the current page up or down."""
+    return _browse("scroll", {"direction": str(direction or "down")}, "scroll the browser")
+
+
+def browser_back():
+    """Go back one page in the browser."""
+    return _browse("back", {}, "go back in the browser")
+
+
+def browser_tabs(switch_to=-1, close=-1, new_url=""):
+    """List the browser's tabs; or switch to tab N, close tab N, or open a new tab at new_url."""
+    return _browse("tabs", {"switch": int(switch_to if switch_to is not None else -1), "close": int(close if close is not None else -1),
+                            "new": str(new_url or "")}, "change browser tabs")
+
+
+def browser_screenshot():
+    """Take a picture of the current browser page. Returns where the PNG was saved."""
+    return _browse("screenshot", {}, "take a browser screenshot")
+
+
+def memory_boot():
+    """The user's standing rules, to read at the start of a session and follow."""
+    try:
+        _, _, page = _get(MEMORY + "/boot", timeout=30)
+        return page[:12000]
+    except Exception as e:
+        return "memory is not reachable (%s): run  sudo monolith-memory setup" % e
+
+
+def hands_rules():
+    """What you may do right now on this computer without asking (the user sets this in the dashboard)."""
+    p = perms()
+    lines = [f"{k}: {p[k]}" for k in ("read", "write", "edit", "move", "delete", "commands", "browser")]
+    return ("allow = done at once, ask = waits for the user's OK in the MONOLITH dashboard, off = refused\n" + "\n".join(lines) +
+            "\ncommands that run at once (ask mode): " + ", ".join(p["allow_commands"]))
+
+
+# ---------- the neural net (through the memory service on 8834) ----------
+def _mem(method, path, body=None):
+    try:
+        req = urllib.request.Request(MEMORY + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.read().decode()[:16000]
+    except urllib.error.HTTPError as e:
+        return "memory said: " + e.read().decode(errors="replace")[:600]
+    except Exception as e:
+        return "memory is not reachable (%s): run  sudo monolith-memory setup" % e
+
+
+def brain_recall(query):
+    """Think with the neural net: finds neurons and facts for these words, then follows their synapses to the strongest
+    connected neurons (weight x synapse strength). Use this before answering anything about the user or their world."""
+    return _mem("GET", "/recall?q=" + urllib.parse.quote(str(query or "")))
+
+
+def brain_neuron(slug):
+    """Open one neuron: its full text, weight, counters and every synapse (in and out, with weights)."""
+    return _mem("GET", "/neuron?slug=" + urllib.parse.quote(str(slug or "")))
+
+
+def brain_overview():
+    """The shape of the neural net: how many neurons of each kind, synapse types, the strongest neurons."""
+    return _mem("GET", "/overview")
+
+
+def brain_write(title="", short="", long="", kind="", slug="", weight=None, tags=""):
+    """Create a neuron (a rule, idea, project, person, lesson...) or change one by its slug. Weight 0..100 (default 50)."""
+    return _mem("POST", "/neuron", {"title": title, "short": short, "long": long, "kind": kind, "slug": slug, "weight": weight, "tags": tags})
+
+
+def brain_link(from_slug, to_slug, type="relates_to", weight=1.0, note=""):
+    """Make a synapse between two neurons, or change its strength (0.1 weak .. 5 very strong). Types like relates_to, depends_on, part_of, contradicts, supersedes."""
+    return _mem("POST", "/link", {"from": from_slug, "to": to_slug, "type": type, "weight": weight, "note": note})
+
+
+def brain_reinforce(slug="", from_slug="", to_slug="", amount=1, reason=""):
+    """Strengthen what proved right, weaken what proved wrong (negative amount): a neuron by slug, or a synapse by from_slug + to_slug."""
+    return _mem("POST", "/reinforce", {"slug": slug, "from": from_slug, "to": to_slug, "amount": amount, "reason": reason})
+
+
+def brain_cofire(slugs):
+    """Neurons you used together for one answer (comma-separated slugs): their synapses grow stronger, or get created."""
+    sl = [x.strip() for x in (slugs if isinstance(slugs, list) else str(slugs or "").split(",")) if x.strip()]
+    return _mem("POST", "/cofire", {"slugs": sl})
+
+
+def memory_edit(id, fact="", details="", importance=None):
+    """Correct a stored fact by its id (from memory_search or brain_recall)."""
+    return _mem("POST", "/fact", {"id": id, "fact": fact, "details": details, "importance": importance})
+
+
+def memory_forget(id):
+    """Retire a stored fact by its id (when the user says it is wrong or asks to forget it)."""
+    return _mem("POST", "/forget", {"id": id})
+
+
+# ---------- the MONOLITH dashboard: tabs, music, visualizers, themes, the offline library ----------
+DASH = os.environ.get("MONOLITH_DASHBOARD_URL", "http://127.0.0.1:8820")
+
+
+def _dash(path, body=None):
+    try:
+        req = urllib.request.Request(DASH + path, method="POST" if body is not None else "GET",
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json", "X-Mono": "1"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.load(r)
+    except Exception as e:
+        return {"msg": f"the MONOLITH dashboard is not answering ({type(e).__name__}: {e})"}
+
+
+def monolith_info():
+    """What MONOLITH has: its tabs, music stations, visualizers, themes, system readings, what is playing, and approvals waiting."""
+    return json.dumps(_dash("/hands/info"), indent=1)[:12000]
+
+
+def monolith_do(action, value=""):
+    """Work the MONOLITH dashboard: action = open_tab (value = tab id), play_station (value = station id), pause_music, next_song,
+    set_volume (value = 0-100), set_theme (value = theme id), set_visualizer (value = name), get_stat (value = cpu, ram, gpu, vram,
+    disk, temperature, uptime or models). See monolith_info for the ids."""
+    return _dash("/hands/do", {"action": str(action), "value": str(value or "")}).get("msg") or "done"
+
+
+def library_search(query):
+    """Search MONOLITH's offline library (Wikipedia, books, engine manuals...) and get passages with their sources. Works with no internet."""
+    r = _dash("/libsearch", {"q": str(query or "")})
+    ps = r.get("passages") or []
+    if not ps:
+        return r.get("err") or r.get("msg") or "nothing in the offline library for that"
+    return clip("\n\n".join(f"[{i + 1}] {p.get('source', '')}  {p.get('url', '')}\n{(p.get('text') or '').strip()}" for i, p in enumerate(ps)), 16000)
+
+
+S, I, B = "string", "integer", "boolean"
 TOOLS = {
-    "memory_search": (memory_search, {"query": "string"}, ["query"]),
-    "memory_remember": (memory_remember, {"fact": "string", "about": "string", "importance": "integer"}, ["fact"]),
-    "web_search": (web_search, {"query": "string", "max_results": "integer"}, ["query"]),
-    "fetch_url": (fetch_url, {"url": "string", "max_chars": "integer"}, ["url"]),
-    "run_command": (run_command, {"command": "string", "timeout": "integer", "cwd": "string"}, ["command"]),
-    "read_file": (read_file, {"path": "string", "start": "integer", "count": "integer"}, ["path"]),
-    "write_file": (write_file, {"path": "string", "content": "string", "append": "boolean"}, ["path", "content"]),
-    "list_dir": (list_dir, {"path": "string"}, []),
-    "check_approval": (check_approval, {"id": "string"}, ["id"]),
+    # memory: the neural net every model and harness shares
+    "memory_boot": (memory_boot, {}, []),
+    "memory_search": (memory_search, {"query": (S, "two or three words")}, ["query"]),
+    "memory_remember": (memory_remember, {"fact": (S, "one fact in plain words"), "about": (S, "who or what it is about"),
+                                          "importance": (I, "1 to 5")}, ["fact"]),
+    "memory_edit": (memory_edit, {"id": (S, "fact id"), "fact": (S, "corrected fact"), "details": (S, "more detail"), "importance": (I, "1 to 5")}, ["id"]),
+    "memory_forget": (memory_forget, {"id": (S, "fact id")}, ["id"]),
+    "brain_recall": (brain_recall, {"query": (S, "what you are thinking about")}, ["query"]),
+    "brain_neuron": (brain_neuron, {"slug": (S, "neuron slug")}, ["slug"]),
+    "brain_overview": (brain_overview, {}, []),
+    "brain_write": (brain_write, {"title": (S, "neuron title"), "short": (S, "one-line summary"), "long": (S, "full text"),
+                                  "kind": (S, "rule, fact, project, person, lesson, idea..."), "slug": (S, "existing slug to change it"),
+                                  "weight": (I, "0..100"), "tags": (S, "comma-separated")}, []),
+    "brain_link": (brain_link, {"from_slug": (S, "neuron slug"), "to_slug": (S, "neuron slug"), "type": (S, "relates_to, depends_on, part_of..."),
+                                "weight": ("number", "0.1..5"), "note": (S, "why they connect")}, ["from_slug", "to_slug"]),
+    "brain_reinforce": (brain_reinforce, {"slug": (S, "a neuron"), "from_slug": (S, "or a synapse's start"), "to_slug": (S, "and its end"),
+                                          "amount": ("number", "+ strengthen, - weaken"), "reason": (S, "why")}, []),
+    "brain_cofire": (brain_cofire, {"slugs": (S, "comma-separated slugs used together")}, ["slugs"]),
+    # MONOLITH itself: tabs, music, visualizers, themes, the offline library
+    "monolith_info": (monolith_info, {}, []),
+    "monolith_do": (monolith_do, {"action": (S, "open_tab, play_station, pause_music, next_song, set_volume, set_theme, set_visualizer, get_stat"),
+                                  "value": (S, "the tab, station, level, theme, visualizer or reading")}, ["action"]),
+    "library_search": (library_search, {"query": (S, "what to look up")}, ["query"]),
+    # the terminal
+    "run_command": (run_command, {"command": (S, "the bash command"), "timeout": (I, "seconds, default 120, max 1800"),
+                                  "cwd": (S, "folder to run in, default home")}, ["command"]),
+    "check_approval": (check_approval, {"id": (S, "the approval id a held action gave")}, ["id"]),
+    "hands_rules": (hands_rules, {}, []),
+    # files
+    "list_dir": (list_dir, {"path": (S, "folder, ~ allowed")}, []),
+    "search_files": (search_files, {"name": (S, "part of a file name"), "text": (S, "text inside the file"),
+                                    "path": (S, "where to look, default the whole computer"), "max_results": (I, "default 100")}, []),
+    "read_file": (read_file, {"path": (S, "file path, ~ allowed"), "start": (I, "first line, default 1"), "count": (I, "lines, default 400")}, ["path"]),
+    "write_file": (write_file, {"path": (S, "file path"), "content": (S, "the text"), "append": (B, "add to the end")}, ["path", "content"]),
+    "edit_file": (edit_file, {"path": (S, "file path"), "old": (S, "exact text to replace, unique in the file"), "new": (S, "replacement")}, ["path", "old", "new"]),
+    "move_path": (move_path, {"src": (S, "what to move"), "dst": (S, "new path or folder")}, ["src", "dst"]),
+    "copy_path": (copy_path, {"src": (S, "what to copy"), "dst": (S, "new path or folder")}, ["src", "dst"]),
+    "make_folder": (make_folder, {"path": (S, "folder to create")}, ["path"]),
+    "delete_path": (delete_path, {"path": (S, "file or folder (goes to the Trash)")}, ["path"]),
+    # the web
+    "web_search": (web_search, {"query": (S, "what to search for"), "max_results": (I, "default 8")}, ["query"]),
+    "fetch_url": (fetch_url, {"url": (S, "full http(s) address"), "max_chars": (I, "default 12000")}, ["url"]),
+    "browser_open": (browser_open, {"url": (S, "address")}, ["url"]),
+    "browser_look": (browser_look, {}, []),
+    "browser_click": (browser_click, {"ref": (S, "[ref] number from the page"), "text": (S, "or the visible text")}, []),
+    "browser_type": (browser_type, {"ref": (S, "[ref] number of the field"), "text": (S, "what to type"), "submit": (B, "press Enter after")}, ["ref", "text"]),
+    "browser_key": (browser_key, {"key": (S, "Enter, Escape, Tab, ArrowDown, PageDown...")}, ["key"]),
+    "browser_scroll": (browser_scroll, {"direction": (S, "up or down")}, []),
+    "browser_back": (browser_back, {}, []),
+    "browser_tabs": (browser_tabs, {"switch_to": (I, "tab number to show"), "close": (I, "tab number to close"), "new_url": (S, "open a new tab here")}, []),
+    "browser_screenshot": (browser_screenshot, {}, []),
 }
+
+
+def _schema(props, req):
+    return {"type": "object", "properties": {k: {"type": v[0], "description": v[1]} for k, v in props.items()}, "required": req}
+
+
+def _doc(fn):
+    return re.sub(r"\s+", " ", (fn.__doc__ or "").strip())
 
 
 def openapi():
     paths = {}
     for name, (fn, props, req) in TOOLS.items():
         paths[f"/{name}"] = {"post": {
-            "operationId": name, "summary": (fn.__doc__ or name).strip().split("\n")[0],
-            "description": (fn.__doc__ or "").strip(),
-            "requestBody": {"required": True, "content": {"application/json": {"schema": {
-                "type": "object", "properties": {k: {"type": v} for k, v in props.items()}, "required": req}}}},
+            "operationId": name, "summary": _doc(fn)[:120], "description": _doc(fn),
+            "requestBody": {"required": True, "content": {"application/json": {"schema": _schema(props, req)}}},
             "responses": {"200": {"description": "result", "content": {"application/json": {"schema": {
                 "type": "object", "properties": {"result": {"type": "string"}}}}}}}}}
     return {"openapi": "3.1.0",
-            "info": {"title": "MONOLITH agent", "version": "2.0",
-                     "description": "Web search, web pages, a terminal and files on this computer. "
-                                    "Security and money actions wait for you's approval."},
+            "info": {"title": "MONOLITH Hands", "version": "5.0",
+                     "description": "Terminal, every file, a real browser, web search and the shared memory on this computer. "
+                                    "What needs the user's OK waits in the MONOLITH dashboard."},
             "servers": [{"url": f"http://127.0.0.1:{PORT}"}],
             "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}},
             "security": [{"bearer": []}], "paths": paths}
@@ -307,6 +798,17 @@ def token():
         os.write(fd, secrets.token_hex(24).encode())
         os.close(fd)
     return open(TOKEN_FILE).read().strip()
+
+
+def call(name, args):
+    if name not in TOOLS:
+        return f"unknown tool {name}"
+    fn, props, _ = TOOLS[name]
+    kw = {k: v for k, v in (args or {}).items() if k in props and v is not None and v != ""}
+    try:
+        return str(fn(**kw))
+    except Exception as e:
+        return f"ERROR in {name}: {type(e).__name__}: {e}"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -342,23 +844,65 @@ class Handler(BaseHTTPRequestHandler):
             args = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0") or 0)) or b"{}")
         except ValueError:
             return self._send(400, {"error": "bad json"})
-        fn, props, _ = TOOLS[name]
-        kw = {k: v for k, v in (args or {}).items() if k in props and v is not None}
+        self._send(200, {"result": call(name, args)})
+
+
+# ---------- MCP (stdio): DSH, Hermes, Claude Code and any MCP harness start this ----------
+MCP_INSTRUCTIONS = ("MONOLITH Hands: this computer's terminal, every file, a real browser, web search and the user's long-term memory "
+                    "(the neural net, shared with every other model), plus MONOLITH's tabs, music, visualizers and offline library. "
+                    "Call memory_boot at the start; brain_recall before answering about the user (it follows the synapses); "
+                    "memory_remember / brain_write for what they state; brain_link and brain_cofire to wire related neurons; "
+                    "brain_reinforce what proved right or wrong. Anything held for approval: tell the user it waits in the MONOLITH "
+                    "dashboard (Harness > Hands), then check_approval.")
+
+
+def mcp():
+    def send(obj):
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
         try:
-            out = fn(**kw)
-        except Exception as e:
-            out = f"ERROR in {name}: {type(e).__name__}: {e}"
-        self._send(200, {"result": out})
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        mid, method, params = msg.get("id"), msg.get("method", ""), msg.get("params") or {}
+        if mid is None:
+            continue
+        if method == "initialize":
+            res = {"protocolVersion": params.get("protocolVersion") or "2025-06-18", "capabilities": {"tools": {"listChanged": False}},
+                   "serverInfo": {"name": "monolith", "version": "5.0"}, "instructions": MCP_INSTRUCTIONS}
+        elif method == "ping":
+            res = {}
+        elif method == "tools/list":
+            res = {"tools": [{"name": n, "description": _doc(fn), "inputSchema": _schema(props, req)} for n, (fn, props, req) in TOOLS.items()]}
+        elif method == "tools/call":
+            name = params.get("name", "")
+            out = call(name, params.get("arguments") or {})
+            content = [{"type": "text", "text": out}]
+            if name == "browser_screenshot":
+                m = re.search(r"(/\S+\.png)", out)
+                if m and os.path.exists(m.group(1)):
+                    import base64
+                    content.append({"type": "image", "mimeType": "image/png", "data": base64.b64encode(open(m.group(1), "rb").read()).decode()})
+            res = {"content": content, "isError": out.startswith(("ERROR", "unknown tool"))}
+        elif method in ("resources/list", "prompts/list"):
+            res = {method.split("/")[0]: []}
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unknown method {method}"}})
+            continue
+        send({"jsonrpc": "2.0", "id": mid, "result": res})
 
 
 # ---------- hand the tools to Open WebUI (run as root by the updater) ----------
 OWUI_TOOL_ID = "monolith_hands"
-OWUI_TOOL = r'''
-"""
+OWUI_HEAD = '''"""
 title: MONOLITH Hands
 author: MONOLITH
-version: 1.0
-description: Terminal, files, git, web search and long-term memory on this computer, through the MONOLITH agent (security and money actions wait for approval in the dashboard).
+version: 5.0
+description: Terminal, every file, a real browser, web search and the shared long-term memory on this computer, through the MONOLITH agent. What needs the user's OK waits in the MONOLITH dashboard.
 """
 import asyncio, json, urllib.request
 from pydantic import BaseModel, Field
@@ -382,89 +926,32 @@ class Tools:
         except Exception as e:
             return f"MONOLITH agent not answering ({type(e).__name__}: {e}). On the computer: systemctl status monolith-agent"
 
-    async def _go(self, emit, label, name, args, timeout=200):
+    async def _go(self, emit, name, args):
         if emit:
-            await emit({"type": "status", "data": {"description": label, "done": False}})
-        out = await asyncio.to_thread(self._call, name, args, timeout)
+            await emit({"type": "status", "data": {"description": "🖐 " + name, "done": False}})
+        out = await asyncio.to_thread(self._call, name, args, 1900)
         if emit:
-            await emit({"type": "status", "data": {"description": label, "done": True}})
+            await emit({"type": "status", "data": {"description": "🖐 " + name, "done": True}})
         return out
+'''
+PYT = {S: "str", I: "int", B: "bool", "number": "float"}
 
-    async def run_command(self, command: str, cwd: str = "", timeout: int = 120, __event_emitter__=None) -> str:
-        """
-        Run a bash command on the user's own Linux computer, as the user (git, ls, grep, python, builds, anything).
-        Use it to look at local git repos (for example: cd ~/Documents/code/monolith && git status), find files, and run code.
-        Security or money commands are not run; they wait for the user's approval in the MONOLITH dashboard.
-        :param command: The bash command.
-        :param cwd: Folder to run in (default: home).
-        :param timeout: Seconds to allow (default 120, max 1800).
-        """
-        return await self._go(__event_emitter__, "⌨ " + command[:80], "run_command", {"command": command, "cwd": cwd, "timeout": timeout}, max(60, min(int(timeout or 120), 1800)) + 30)
 
-    async def read_file(self, path: str, start: int = 1, count: int = 400, __event_emitter__=None) -> str:
-        """
-        Read a text file on the user's computer, with line numbers.
-        :param path: File path, ~ allowed.
-        :param start: First line (default 1).
-        :param count: How many lines (default 400).
-        """
-        return await self._go(__event_emitter__, "📄 " + path, "read_file", {"path": path, "start": start, "count": count})
+def owui_code():
+    out = [OWUI_HEAD.replace("__PORT__", str(PORT))]
+    for name, (fn, props, req) in TOOLS.items():
+        sig = ["self"] + [f"{k}: {PYT[v[0]]}" for k, v in props.items() if k in req] + \
+              [f"{k}: {PYT[v[0]]} = None" for k, v in props.items() if k not in req] + ["__event_emitter__=None"]
+        doc = "\n".join(["        " + _doc(fn)] + [f"        :param {k}: {v[1]}" for k, v in props.items()])
+        args = "{" + ", ".join(f"{k!r}: {k}" for k in props) + "}"
+        out.append(f"\n    async def {name}({', '.join(sig)}) -> str:\n        \"\"\"\n{doc}\n        \"\"\"\n"
+                   f"        return await self._go(__event_emitter__, {name!r}, {args})\n")
+    return "".join(out)
 
-    async def write_file(self, path: str, content: str, append: bool = False, __event_emitter__=None) -> str:
-        """
-        Create, overwrite or append to a file in the user's home folder.
-        :param path: File path, ~ allowed.
-        :param content: The text to write.
-        :param append: Add to the end instead of replacing.
-        """
-        return await self._go(__event_emitter__, "✏ " + path, "write_file", {"path": path, "content": content, "append": append})
 
-    async def list_dir(self, path: str = "~", __event_emitter__=None) -> str:
-        """
-        List a folder on the user's computer.
-        :param path: Folder path (default: home).
-        """
-        return await self._go(__event_emitter__, "📁 " + path, "list_dir", {"path": path})
+def owui_specs():
+    return [{"name": n, "description": _doc(fn), "parameters": _schema(props, req)} for n, (fn, props, req) in TOOLS.items()]
 
-    async def web_search(self, query: str, max_results: int = 8, __event_emitter__=None) -> str:
-        """
-        Search the web (private SearXNG on this computer). Use for anything current.
-        :param query: What to search for.
-        :param max_results: How many results (default 8).
-        """
-        return await self._go(__event_emitter__, "🔎 " + query, "web_search", {"query": query, "max_results": max_results})
-
-    async def fetch_url(self, url: str, max_chars: int = 12000, __event_emitter__=None) -> str:
-        """
-        Read a web page as text.
-        :param url: The address.
-        :param max_chars: How much text to return (default 12000).
-        """
-        return await self._go(__event_emitter__, "🌐 " + url[:80], "fetch_url", {"url": url, "max_chars": max_chars})
-
-    async def memory_search(self, query: str, __event_emitter__=None) -> str:
-        """
-        Search the user's long-term memory (shared by every model and harness on this computer). Use before answering anything about the user, their businesses, projects, people, boats or machines.
-        :param query: Two or three words.
-        """
-        return await self._go(__event_emitter__, "🧠 " + query, "memory_search", {"query": query})
-
-    async def memory_remember(self, fact: str, about: str = "", importance: int = 3, __event_emitter__=None) -> str:
-        """
-        Save one durable fact the user stated, or something they asked you to remember. Never passwords, keys or account numbers.
-        :param fact: One fact, in plain words.
-        :param about: Who or what it is about.
-        :param importance: 1 to 5.
-        """
-        return await self._go(__event_emitter__, "🧠 saving", "memory_remember", {"fact": fact, "about": about, "importance": importance})
-
-    async def check_approval(self, id: str, __event_emitter__=None) -> str:
-        """
-        See whether the user approved a held action, and its output.
-        :param id: The approval id the held action gave.
-        """
-        return await self._go(__event_emitter__, "⏳ approval " + id, "check_approval", {"id": id})
-'''.replace("__PORT__", str(PORT))
 
 OWUI_LINK = r"""
 import json, sqlite3, sys, time
@@ -477,8 +964,8 @@ if not cols:
 admin = db.execute("select id from user where role='admin' order by created_at limit 1").fetchone()
 uid = admin[0] if admin else ""
 now = int(time.time())
-meta = json.dumps({"description": "Terminal, files, git, web search and memory on this computer.",
-                   "manifest": {"title": "MONOLITH Hands", "version": "1.0"}})
+meta = json.dumps({"description": "Terminal, every file, a real browser, web search and memory on this computer.",
+                   "manifest": {"title": "MONOLITH Hands", "version": "5.0"}})
 row = db.execute("select id from tool where id=?", (TID,)).fetchone()
 vals = {"id": TID, "user_id": uid, "name": "MONOLITH Hands", "content": inp["code"], "specs": json.dumps(inp["specs"]),
         "meta": meta, "valves": json.dumps(inp["valves"]), "created_at": now, "updated_at": now}
@@ -525,17 +1012,6 @@ print(json.dumps({"ok": True, "tool": "updated" if row else "installed", "models
 """
 
 
-def owui_specs():
-    specs = []
-    hide = set()
-    for name, (fn, props, req) in TOOLS.items():
-        if name in hide:
-            continue
-        specs.append({"name": name, "description": (fn.__doc__ or name).strip(),
-                      "parameters": {"type": "object", "properties": {k: {"type": v} for k, v in props.items()}, "required": req}})
-    return specs
-
-
 def brain_models():
     for port in (os.environ.get("MONOLITH_PORT", "18080"), "18080"):
         try:
@@ -555,7 +1031,7 @@ def link():
     webui = next((ln.split()[0] for ln in names if "open-webui" in ln), None)
     if not webui:
         return {"ok": False, "why": "Open WebUI is not running (it starts when the chat app is Open WebUI)"}
-    payload = json.dumps({"id": OWUI_TOOL_ID, "code": OWUI_TOOL, "specs": owui_specs(), "models": brain_models(),
+    payload = json.dumps({"id": OWUI_TOOL_ID, "code": owui_code(), "specs": owui_specs(), "models": brain_models(),
                           "valves": {"base_url": f"http://127.0.0.1:{PORT}", "token": token()}})
     p = subprocess.run(["docker", "exec", "-i", "-w", "/app/backend", webui, "python3", "-c", OWUI_LINK],
                        input=payload, capture_output=True, text=True, timeout=90)
@@ -574,12 +1050,25 @@ def main():
     if not a or a[0] == "serve":
         token()
         srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-        print(f"MONOLITH agent tools on http://127.0.0.1:{PORT} (openapi: /openapi.json)", flush=True)
+        print(f"MONOLITH Hands on http://127.0.0.1:{PORT} (openapi: /openapi.json)", flush=True)
         srv.serve_forever()
     elif a[0] == "token":
         print(token())
+    elif a[0] == "mcp":
+        mcp()
     elif a[0] == "link":
         print(json.dumps(link()))
+    elif a[0] == "apply" and len(a) > 1:
+        print(apply_pending(a[1]))
+    elif a[0] == "call" and len(a) > 1:
+        try:
+            args = json.loads(a[2]) if len(a) > 2 else {}
+        except ValueError:
+            sys.exit("the second argument must be JSON, like '{\"path\": \"~\"}'")
+        print(call(a[1], args))
+    elif a[0] == "tools":
+        for n, (fn, props, req) in TOOLS.items():
+            print(f"{n}({', '.join(props)}): {_doc(fn)[:100]}")
     else:
         print(__doc__)
 

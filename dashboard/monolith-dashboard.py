@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 4.4 · 2026-12-10"
-RELEASE = "4.4"
+VERSION = "MONOLITH 4.5 · 2026-12-10"
+RELEASE = "4.5"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -413,6 +413,126 @@ def chat_switch(body):
     threading.Thread(target=work, daemon=True).start()
     return {"msg": "Switching the chat to " + ("DeepSeek Harness" if which == "dsh" else "Open WebUI") +
             ". The other one stops. Give it about 30 seconds.", "chat": which}
+
+
+# ---------------------------------------------------------------- 4.5: MONOLITH Hands (every agent, every harness)
+PREFIX_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+HANDS_FILE = os.path.join(HOME, ".config", "monolith", "hands.json")
+HANDS_KEYS = ("read", "write", "edit", "move", "delete", "commands", "browser")
+VIZ_NAMES = re.findall(r"vzReg\(\{name:'([^']+)'", open(__file__, encoding="utf-8").read())
+
+
+def approvals_file():
+    return os.path.join(DATA, "state", "approvals.json")
+
+
+def hands_perms():
+    try:
+        out = subprocess.run(["python3", os.path.join(PREFIX_DIR, "agent", "monolith-agent.py"), "call", "hands_rules", "{}"],
+                             capture_output=True, text=True, timeout=20, env={**os.environ, "HOME": HOME, "MONO_DATA": DATA})
+    except Exception:
+        out = None
+    p = {}
+    try:
+        p = json.load(open(HANDS_FILE))
+    except (OSError, ValueError):
+        pass
+    txt = out.stdout if out else ""
+    for line in txt.splitlines():
+        k, _, v = line.partition(": ")
+        if k in HANDS_KEYS and k not in p:
+            p[k] = v.strip()
+        if line.startswith("commands that run at once") and "allow_commands" not in p:
+            p["allow_commands"] = [c.strip() for c in line.split(":", 1)[1].split(",") if c.strip()]
+    return p
+
+
+def hands_waiting():
+    try:
+        items = json.load(open(approvals_file()))
+    except (OSError, ValueError):
+        items = []
+    return [{k: i.get(k) for k in ("id", "title", "command", "reasons", "created")} for i in items if i.get("state") == "waiting"]
+
+
+def hands_state():
+    def up(url):
+        try:
+            with urllib.request.urlopen(url, timeout=3) as r:
+                return json.load(r)
+        except Exception:
+            return None
+    b = up("http://127.0.0.1:8835/health")
+    return {"perms": hands_perms(), "waiting": hands_waiting(), "agent": bool(up("http://127.0.0.1:8832/health")),
+            "browser": (b or {}).get("mode") if b else None, "memory": bool(up("http://127.0.0.1:8834/health"))}
+
+
+def hands_set(body):
+    try:
+        cur = json.load(open(HANDS_FILE))
+    except (OSError, ValueError):
+        cur = {}
+    for k in HANDS_KEYS:
+        if body.get(k) in ("allow", "ask", "off"):
+            cur[k] = body[k]
+    if isinstance(body.get("allow_commands"), list):
+        cur["allow_commands"] = [str(c).strip()[:120] for c in body["allow_commands"] if str(c).strip()][:300]
+    os.makedirs(os.path.dirname(HANDS_FILE), exist_ok=True)
+    save_json(HANDS_FILE, cur, indent=1)
+    give_to_user(HANDS_FILE)
+    return {"msg": "Hands permissions saved", "perms": hands_perms()}
+
+
+def hands_approve(body):
+    aid, ok = str(body.get("id", ""))[:20], bool(body.get("ok"))
+    try:
+        req = urllib.request.Request("http://127.0.0.1:8831/selfdev/approve", method="POST", data=json.dumps({"id": aid, "ok": ok}).encode(),
+                                     headers={"Content-Type": "application/json", "Origin": "http://127.0.0.1:8820"})
+        with urllib.request.urlopen(req, timeout=900) as r:
+            out = json.load(r).get("result", "")
+    except Exception as e:
+        return {"msg": f"could not reach the approval service: {e}"}
+    if ok and body.get("always"):  # approve and allow this kind of command from now on
+        it = next((i for i in (json.load(open(approvals_file())) if os.path.exists(approvals_file()) else []) if i.get("id") == aid), {})
+        first = " ".join((it.get("command") or "").split()[:1])
+        if first and not first.startswith("/") and first not in ("sudo", "rm", "bash", "sh", "python3", "curl"):
+            p = hands_perms()
+            hands_set({"allow_commands": list(dict.fromkeys((p.get("allow_commands") or []) + [first]))})
+            out += f"\n(from now on '{first}' runs without asking)"
+    return {"msg": ("Approved. " if ok else "Rejected. ") + str(out)[:400]}
+
+
+def hands_info():
+    try:
+        viz = json.load(open(VIZ_FILE)).get("name")
+    except (OSError, ValueError):
+        viz = None
+    return {"tabs": NEEDLE_TABS, "stations": {s["id"]: s["name"] for s in STATIONS}, "themes": {k: v["label"] for k, v in THEMES.items()},
+            "visualizers": VIZ_NAMES, "visualizer_now": viz, "readings": NEEDLE_STATS,
+            "page_open": time.time() - NEEDLE_PAGE["seen"] < 6, "approvals_waiting": len(hands_waiting()),
+            "how": "monolith_do(action, value): open_tab, play_station, pause_music, next_song, set_volume, set_theme, set_visualizer, get_stat; library_search for the offline books"}
+
+
+def hands_do(body):
+    act, val = str(body.get("action", "")), str(body.get("value", "")).strip()
+    args = {"open_tab": lambda: {"tab": val}, "play_station": lambda: {"station": val} if val else {}, "pause_music": dict, "next_song": dict,
+            "set_volume": lambda: {"level": max(0, min(100, int(float(val or 50))))}, "set_theme": lambda: {"theme": val},
+            "set_visualizer": lambda: {"name": next((v for v in VIZ_NAMES if v.lower() == val.lower()), val)},
+            "get_stat": lambda: {"metric": val or "cpu"}}.get(act)
+    if not args:
+        return {"msg": "unknown action; try " + ", ".join(["open_tab", "play_station", "pause_music", "next_song", "set_volume", "set_theme", "set_visualizer", "get_stat"])}
+    a = args()
+    if act == "open_tab" and val not in NEEDLE_TABS:
+        return {"msg": "tabs: " + ", ".join(NEEDLE_TABS)}
+    if act == "play_station" and val and val not in {s["id"] for s in STATIONS}:
+        return {"msg": "stations: " + ", ".join(s["id"] for s in STATIONS)}
+    if act == "set_theme" and val not in THEMES:
+        return {"msg": "themes: " + ", ".join(THEMES)}
+    if act == "set_visualizer" and a["name"] not in VIZ_NAMES:
+        return {"msg": "visualizers: " + ", ".join(VIZ_NAMES)}
+    msgs = needle_run([{"name": act, "arguments": a}])
+    LOG.info("ACTION hands %s %r -> %s", act, val, msgs)
+    return {"msg": " · ".join(m for m in msgs if m) or "done"}
 
 
 # ---- extension store (catalog built nightly by monolith-harness catalog)
@@ -2151,7 +2271,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 4.4">4.4</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 4.5">4.5</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2253,6 +2373,10 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <span id=ha-mem class=g title="MONOLITH memory: one door to the memory database for every harness (127.0.0.1:8834)">🧠 memory…</span>
 <span class=g id=ha-note>checking…</span></div>
 <div id=ha-help class=g style="display:none;margin:.4em .2em 0;font-size:.85em;line-height:1.5"></div>
+<div class=hchat id=hhands style="margin-top:.5em;border-color:#3fb950;background:rgba(63,185,80,.06);flex-wrap:wrap"><b style="color:#7ee787">🖐 HANDS</b><span class=g id=hh-st>checking…</span>
+<div id=hh-perm style="flex-basis:100%;display:flex;gap:.9em;flex-wrap:wrap;margin-top:.3em"></div>
+<details style="flex-basis:100%;margin-top:.3em"><summary class=g style="cursor:pointer">Terminal commands that run without asking (one per line; a line matches that command and anything after it)</summary><textarea id=hh-cmds rows=6 style="width:100%;margin-top:.3em;font-family:ui-monospace,monospace"></textarea><button onclick="hhSaveCmds()">Save list</button></details>
+<div id=hh-wait style="flex-basis:100%;margin-top:.3em"></div></div>
 <div class=hupd id=hupd><b id=hu-t>HARNESS UPDATES</b><span id=hu-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=hu-night style="flex:none;width:auto" onchange="huNight(this.checked)"> Update the harness every night</label>
 <button onclick="huCheck()">⟳ Check</button><button id=hu-go class=upgo style="display:none" onclick="huGo()">⬆ Update harness</button><div id=hu-list class=g style="flex-basis:100%"></div></div>
@@ -2331,7 +2455,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">4.4</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">4.5</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2421,6 +2545,21 @@ const hb=document.getElementById('ha-help');hb.innerHTML=h.join('<br>');hb.style
 async function haSet(k){const a=(HA||{})[k]||{},on=!a.on;if(on&&k==='hermes'&&!a.installed&&!confirm('Install Hermes (Nous Research) now? It downloads about 1 GB and takes a few minutes. It thinks with your own brain.'))return;
 document.getElementById('ha-'+k).classList.add('busy');toast(on?'⏳ switching '+k+' on…':'switching '+k+' off…');
 const r=await fetch('/addons/set',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify({name:k,on})}).then(r=>r.json()).catch(e=>({msg:String(e)}));toast(r.msg||'done');haLoad()}
+var HH=null;
+async function hhLoad(){try{HH=await fetch('/hands/state').then(r=>r.json())}catch(e){return}if(!HH||!HH.perms)return;
+const st=document.getElementById('hh-st');if(st)st.textContent=[HH.agent?'tools on':'tools OFF',HH.browser?'browser '+HH.browser:'browser off',HH.memory?'neural net on':'neural net OFF'].join(' · ')+' · for every harness and model (DSH and Hermes over MCP, Open WebUI as a tool, anything else: monolith-hands)';
+const L={read:'👁 See files',write:'✏ Write files',edit:'🩹 Edit files',move:'↔ Move files',delete:'🗑 Delete (to Trash)',commands:'⌨ Terminal',browser:'🌐 Browser'};
+const pe=document.getElementById('hh-perm');if(pe&&!pe.contains(document.activeElement))pe.innerHTML=Object.keys(L).map(k=>`<label class=g>${L[k]} <select style="width:auto" onchange="hhSet('${k}',this.value)">${['allow','ask','off'].map(m=>`<option value=${m} ${HH.perms[k]===m?'selected':''}>${m==='allow'?'allowed':m==='ask'?'ask me':'off'}</option>`).join('')}</select></label>`).join('');
+const ta=document.getElementById('hh-cmds');if(ta&&document.activeElement!==ta)ta.value=(HH.perms.allow_commands||[]).join('\n');
+const w=HH.waiting||[],wb=document.getElementById('hh-wait');
+if(wb)wb.innerHTML=w.length?'<b style="color:#f0b72f">WAITING FOR YOUR OK</b>'+w.map(i=>`<div style="padding:.5em 0;border-top:1px solid #ffffff14"><b>${esc(i.title||'')}</b> <span class=g>${esc(i.created||'')}</span><br><code style="white-space:pre-wrap;word-break:break-all">${esc((i.command||'').slice(0,500))}</code><br><span class=g>${esc((i.reasons||[]).join('; '))}</span><br><button onclick="hhOk('${jq(i.id)}',true)">✔ Approve</button> <button onclick="hhOk('${jq(i.id)}',true,true)" title="also run this command without asking from now on">✔ Approve + always allow</button> <button onclick="hhOk('${jq(i.id)}',false)">✖ Reject</button></div>`).join(''):'<span class=g>Nothing waiting for your OK.</span>';
+hhBadge(w.length)}
+function hhPost(u,b){return fetch(u,{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify(b)}).then(r=>r.json()).catch(e=>({msg:String(e)}))}
+async function hhSet(k,v){const r=await hhPost('/hands/set',{[k]:v});toast(r.msg);hhLoad()}
+async function hhSaveCmds(){const l=document.getElementById('hh-cmds').value.split('\n').map(x=>x.trim()).filter(Boolean);const r=await hhPost('/hands/set',{allow_commands:l});toast(r.msg);hhLoad()}
+async function hhOk(id,ok,always){toast(ok?'⏳ doing it…':'rejecting…');const r=await hhPost('/hands/approve',{id,ok,always:!!always});toast(r.msg);hhLoad()}
+function hhBadge(n){let b=document.getElementById('hh-badge');if(!b){b=document.createElement('div');b.id='hh-badge';b.style.cssText='position:fixed;left:14px;bottom:76px;z-index:9999;background:#f0b72f;color:#000;font-weight:700;padding:.45em .9em;border-radius:999px;cursor:pointer;box-shadow:0 2px 12px #0008;display:none';b.onclick=()=>{tab('harness');setTimeout(()=>{const h=document.getElementById('hhands');if(h)h.scrollIntoView({behavior:'smooth'})},400)};document.body.appendChild(b)}b.textContent='🖐 '+n+' waiting for your OK';b.style.display=n?'block':'none'}
+setTimeout(hhLoad,1500);setInterval(hhLoad,8000);
 async function hChat(which){if(HSTATE&&HSTATE.chat===which){toast('Already your chat app');return}
 const r=await fetch('/harness/chat',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify({which})}).then(r=>r.json());toast(r.msg);
 setTimeout(hLoad,1500);setTimeout(()=>{const fa=document.getElementById('f-ai');if(fa){fa.dataset.src=which==='dsh'?'/harness/open':'';}if(typeof go==='function')go()},4000)}
@@ -3996,6 +4135,7 @@ if(a.do==='pause_music'){muPause();return}
 if(a.do==='set_volume'){const v=Math.max(0,Math.min(100,+a.level||0))/100;muVol(v);muKnob();return}
 if(a.do==='set_theme'){if(a.theme&&a.theme!==THEME)setTimeout(()=>themeSet(a.theme),900);return}
 if(a.do==='open_tab'){if(a.tab)tab(a.tab);return}
+if(a.do==='set_visualizer'){const i=VZ.list.findIndex(v=>v.name.toLowerCase()===String(a.name||'').toLowerCase());if(i>=0){const v=VZ.list[i];if(v.init)v.init();vzOpen(i);vzSave()}return}
 if(a.do==='search_library'){LIBSEC='kiwix';tab('lib');const f=document.getElementById('f-lib');if(f)f.src=a.url;return}}
 async function ndGo(confirmCall){const q=document.getElementById('ndq');const text=q.value.trim();if(ND.busy||(!text&&!confirmCall))return;
 ND.busy=true;const d=document.getElementById('ndd');const was=d.className;d.className='ndd loading';
@@ -6507,7 +6647,7 @@ def needle_stat(metric):
 def needle_do(call):
     """Run the server-side part of a call. Returns (message, browser-action or None)."""
     n, a = call.get("name"), call.get("arguments") or {}
-    if n in ("play_station", "pause_music", "next_song", "set_volume", "set_theme", "open_tab"):
+    if n in ("play_station", "pause_music", "next_song", "set_volume", "set_theme", "open_tab", "set_visualizer"):
         return None, {"do": n, **a}                                      # the browser does these (player, cookie, tabs)
     if n == "search_library":
         q = str(a.get("query", "")).strip()
@@ -6842,8 +6982,17 @@ def needle_chat(text, wake_at=None):
     if not auto:
         needle_history(text, calls, conf, "chat-pass")
         return {"handled": False, "why": "no explicit, confident command", "conf": conf}
+    msgs = needle_run(calls[:4], wake_at)
+    NEEDLE["last"] = {"text": text, "calls": calls, "conf": conf, "at": time.time(), "from": "chat"}
+    needle_history(text, calls, conf, "chat-acted")
+    LOG.info("ACTION needle(chat) %r -> %s conf=%s", text, json.dumps(calls)[:300], conf)
+    return {"handled": True, "msg": " · ".join(msgs) or "done", "calls": calls, "conf": conf}
+
+
+def needle_run(calls, wake_at=None):
+    """Carry out structured calls (Needle's tools): music goes to the player, tabs and themes to the open page."""
     msgs, page = [], time.time() - NEEDLE_PAGE["seen"] < 6
-    for c in calls[:4]:
+    for c in calls:
         try:
             msg, act = needle_do(c)
         except Exception as e:
@@ -6864,17 +7013,14 @@ def needle_chat(text, wake_at=None):
             if wake_at:
                 action["wake_at"] = wake_at
             NEEDLE_ACTS.append(action)
-            what = {"set_theme": f"theme switching to {act.get('theme')}",
+            what = {"set_theme": f"theme switching to {act.get('theme')}", "set_visualizer": f"visualizer: {act.get('name')}",
                     "open_tab": f"opened the {NEEDLE_TABS.get(act.get('tab'), act.get('tab'))} tab"}.get(act["do"])
             msg = msg or what or "done"
             if not page:
                 msg += " (open MONOLITH in the browser to hear/see it)"
         if msg:
             msgs.append(msg)
-    NEEDLE["last"] = {"text": text, "calls": calls, "conf": conf, "at": time.time(), "from": "chat"}
-    needle_history(text, calls, conf, "chat-acted")
-    LOG.info("ACTION needle(chat) %r -> %s conf=%s", text, json.dumps(calls)[:300], conf)
-    return {"handled": True, "msg": " · ".join(msgs) or "done", "calls": calls, "conf": conf}
+    return msgs
 
 
 # ---------------------------------------------------------------- 1.1.3: AI Chat -> Needle, installed into Open WebUI automatically
@@ -7353,6 +7499,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(cached("memory_state", 10, mem)))
         if u.path == "/addons/state":
             return self.send(json.dumps(cached("addons", 5, lambda: addons_call("state", timeout=30))))
+        if u.path == "/hands/state":
+            return self.send(json.dumps(cached("hands", 3, hands_state), default=str))
+        if u.path == "/hands/info":
+            return self.send(json.dumps(hands_info(), default=str))
         if u.path == "/models/state":
             return self.send(json.dumps(models_state(), default=str))
         if u.path == "/models/library":
@@ -7456,6 +7606,9 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps({"msg": r.get("msg") or r.get("error") or "done"}))
         if u == "/models/act":
             return self.send(json.dumps(models_act(body)))
+        if u in ("/hands/set", "/hands/approve", "/hands/do"):
+            _TTL.pop("hands", None)
+            return self.send(json.dumps({"/hands/set": hands_set, "/hands/approve": hands_approve, "/hands/do": hands_do}[u](body), default=str))
         if u == "/harness/chat":
             return self.send(json.dumps(chat_switch(body)))
         if u == "/harness/ext":

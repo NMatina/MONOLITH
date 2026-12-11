@@ -29,7 +29,8 @@ check "the empty-list marker is gone once there are entries" '! grep -q "^\[\]" 
 "$H" set rewriter off >/dev/null
 check "switching one plugin off removes only that one" '! bundles | grep -q dsh-prompt-rewriter && [ "$(bundles | wc -w)" = 14 ]'
 "$H" set qwen off >/dev/null
-check "no brain rows while the Qwen plugin is off" '! grep -q "id: qwen38" "$P/cordis.patch.yml" && grep -q "^\[\]" "$P/cordis.patch.yml"'
+check "no brain rows while the Qwen plugin is off" '! grep -q "id: qwen38" "$P/cordis.patch.yml"'
+check "MONOLITH Hands is wired in as an MCP server" 'grep -q "id: monolith-hands" "$P/cordis.patch.yml" && grep -q "monolith-agent.py\", mcp" "$P/cordis.patch.yml"'
 "$H" set all on >/dev/null
 check "all on brings everything back" '[ "$(bundles | wc -w)" = 15 ] && grep -q "id: qwen38" "$P/cordis.patch.yml"'
 check "the managed block appears once" '[ "$(grep -c ">>> MONOLITH managed" "$P/cordis.patch.yml")" = 1 ]'

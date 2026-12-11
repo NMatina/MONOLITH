@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""MONOLITH browser: one real Chromium that every agent and harness can drive, through MONOLITH Hands.
+
+  monolith-browser serve   HTTP on 127.0.0.1:8835 (same bearer token as the agent)
+
+Runs as the desktop user with its own profile (~/monolith/state/browser/profile), so it never touches your
+own Chrome sign-ins. It opens on your screen when it can (you can watch and take over), otherwise headless.
+Refuses to type into password fields: those are for you.
+Needs Playwright (installed into MONOLITH's browser venv by monolith-browser-setup).
+"""
+import base64
+import glob
+import json
+import os
+import queue
+import secrets
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOME = os.path.expanduser("~")
+DATA = os.environ.get("MONO_DATA", f"{HOME}/monolith")
+ROOT = f"{DATA}/state/browser"
+PROFILE, SHOTS = f"{ROOT}/profile", f"{ROOT}/shots"
+TOKEN_FILE = f"{DATA}/state/agent/token"
+PORT = int(os.environ.get("MONOLITH_BROWSER_PORT", "8835"))
+HEADED = os.environ.get("MONOLITH_BROWSER_HEADED", "1") == "1"
+os.makedirs(PROFILE, exist_ok=True)
+os.makedirs(SHOTS, exist_ok=True)
+
+SNAP_JS = r"""
+() => {
+  document.querySelectorAll('[data-mono-ref]').forEach(e => e.removeAttribute('data-mono-ref'));
+  const sel = 'a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=option],[contenteditable=true],[onclick]';
+  const out = []; let n = 0;
+  for (const e of document.querySelectorAll(sel)) {
+    const r = e.getBoundingClientRect(), st = getComputedStyle(e);
+    if (r.width < 2 || r.height < 2 || st.visibility === 'hidden' || st.display === 'none') continue;
+    if (r.bottom < -200 || r.top > innerHeight * 3) continue;
+    n += 1; e.setAttribute('data-mono-ref', String(n));
+    const tag = e.tagName.toLowerCase(), type = (e.getAttribute('type') || '').toLowerCase();
+    let label = (e.innerText || e.value || e.getAttribute('aria-label') || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || e.getAttribute('name') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!label && tag === 'a') label = (e.getAttribute('href') || '').slice(0, 80);
+    out.push(`[${n}] ${tag}${type ? '(' + type + ')' : ''} ${label}`);
+    if (n >= 250) break;
+  }
+  const text = (document.body ? document.body.innerText : '').replace(/\n\s*\n+/g, '\n').slice(0, 7000);
+  return {title: document.title, url: location.href, items: out, text};
+}
+"""
+
+JOBS = queue.Queue()
+STATE = {"mode": "starting", "error": ""}
+
+
+def display_env():
+    """Let Chromium open a window on the user's desktop (X11 or XWayland) when one is there."""
+    uid = os.getuid()
+    run = f"/run/user/{uid}"
+    os.environ.setdefault("XDG_RUNTIME_DIR", run)
+    if not os.environ.get("DISPLAY"):
+        socks = sorted(glob.glob("/tmp/.X11-unix/X*"))
+        if socks:
+            os.environ["DISPLAY"] = ":" + socks[0].rsplit("X", 1)[1]
+    if not os.environ.get("XAUTHORITY"):
+        auth = sorted(glob.glob(f"{run}/.mutter-Xwaylandauth.*")) + [f"{HOME}/.Xauthority"]
+        auth = [a for a in auth if os.path.exists(a)]
+        if auth:
+            os.environ["XAUTHORITY"] = auth[0]
+    if not os.environ.get("WAYLAND_DISPLAY") and os.path.exists(f"{run}/wayland-0"):
+        os.environ["WAYLAND_DISPLAY"] = "wayland-0"
+    return bool(os.environ.get("DISPLAY"))
+
+
+def worker():
+    from playwright.sync_api import sync_playwright
+    pw = sync_playwright().start()
+    box = {"ctx": None, "cur": 0}
+
+    def ctx():
+        c = box["ctx"]
+        if c is not None:
+            try:
+                c.pages  # still alive?
+                if c.pages:
+                    return c
+            except Exception:
+                pass
+            try:
+                c.close()
+            except Exception:
+                pass
+        opts = dict(viewport={"width": 1280, "height": 860}, args=["--no-first-run", "--no-default-browser-check"])
+        c = None
+        if HEADED and display_env():
+            try:
+                c = pw.chromium.launch_persistent_context(PROFILE, headless=False, **opts)
+                STATE["mode"] = "on your screen"
+            except Exception as e:
+                STATE["error"] = f"window failed, running headless: {e}"[:300]
+        if c is None:
+            c = pw.chromium.launch_persistent_context(PROFILE, headless=True, **opts)
+            STATE["mode"] = "headless"
+        box["ctx"], box["cur"] = c, 0
+        if not c.pages:
+            c.new_page()
+        return c
+
+    def page():
+        c = ctx()
+        pages = c.pages
+        box["cur"] = min(box["cur"], len(pages) - 1)
+        return pages[box["cur"]]
+
+    def snap(p, note=""):
+        try:
+            p.wait_for_load_state("domcontentloaded", timeout=8000)
+        except Exception:
+            pass
+        time.sleep(0.4)
+        s = p.evaluate(SNAP_JS)
+        head = (note + "\n" if note else "") + f"PAGE: {s['title']}\nURL: {s['url']}\n"
+        return {"text": head + "\nCLICKABLE / TYPABLE (use the [number]):\n" + "\n".join(s["items"]) + "\n\nTEXT:\n" + s["text"]}
+
+    def loc(p, a):
+        ref, text = str(a.get("ref") or "").strip("[] "), str(a.get("text") or "").strip()
+        if ref:
+            return p.locator(f'[data-mono-ref="{ref}"]').first
+        if text:
+            return p.get_by_text(text, exact=False).first
+        raise ValueError("give a [ref] number from the page, or its visible text")
+
+    def act(name, a):
+        if name == "open":
+            u = str(a.get("url") or "").strip()
+            if not u:
+                raise ValueError("give an address")
+            if "://" not in u:
+                u = "https://" + u
+            p = page()
+            p.goto(u, wait_until="domcontentloaded", timeout=45000)
+            return snap(p)
+        if name == "snapshot":
+            return snap(page())
+        if name == "click":
+            p = page()
+            before = len(p.context.pages)
+            loc(p, a).click(timeout=12000)
+            time.sleep(0.6)
+            if len(p.context.pages) > before:  # it opened a new tab: follow it
+                box["cur"] = len(p.context.pages) - 1
+                return snap(page(), "(opened in a new tab)")
+            return snap(p)
+        if name == "type":
+            p = page()
+            el = loc(p, a)
+            kind = (el.get_attribute("type") or "").lower()
+            ac = (el.get_attribute("autocomplete") or "").lower()
+            if kind == "password" or "password" in ac or "cc-" in ac:
+                return {"text": "REFUSED: that is a password or card field. The user types those themselves."}
+            el.fill(str(a.get("text") or ""), timeout=12000)
+            if a.get("submit"):
+                el.press("Enter")
+            return snap(p)
+        if name == "press":
+            p = page()
+            p.keyboard.press(str(a.get("key") or "Enter"))
+            return snap(p)
+        if name == "scroll":
+            p = page()
+            p.mouse.wheel(0, -700 if str(a.get("direction")).lower().startswith("u") else 700)
+            return snap(p)
+        if name == "back":
+            p = page()
+            p.go_back(timeout=20000)
+            return snap(p)
+        if name == "tabs":
+            c = ctx()
+            if a.get("new"):
+                np = c.new_page()
+                box["cur"] = len(c.pages) - 1
+                u = a["new"] if "://" in a["new"] else "https://" + a["new"]
+                np.goto(u, wait_until="domcontentloaded", timeout=45000)
+            elif int(a.get("close", -1)) >= 0 and int(a["close"]) < len(c.pages):
+                c.pages[int(a["close"])].close()
+                if not c.pages:
+                    c.new_page()
+                box["cur"] = 0
+            elif int(a.get("switch", -1)) >= 0 and int(a["switch"]) < len(c.pages):
+                box["cur"] = int(a["switch"])
+                c.pages[box["cur"]].bring_to_front()
+            rows = [f"{'>' if i == box['cur'] else ' '} {i}: {pg.title()[:70]}  {pg.url[:90]}" for i, pg in enumerate(c.pages)]
+            return {"text": "TABS (> = showing):\n" + "\n".join(rows)}
+        if name == "screenshot":
+            p = page()
+            path = f"{SHOTS}/shot-{time.strftime('%Y%m%d-%H%M%S')}.png"
+            p.screenshot(path=path, full_page=False)
+            for old in sorted(glob.glob(f"{SHOTS}/shot-*.png"))[:-40]:
+                os.remove(old)
+            return {"text": f"saved {path}  ({p.title()[:60]})", "png": base64.b64encode(open(path, "rb").read()).decode()}
+        if name == "status":
+            return {"text": f"browser {STATE['mode']}" + (f" ({STATE['error']})" if STATE["error"] else "")}
+        raise ValueError(f"unknown action {name}")
+
+    while True:
+        name, a, out, done = JOBS.get()
+        try:
+            out.update(act(name, a))
+        except Exception as e:
+            out["error"] = f"{type(e).__name__}: {str(e)[:400]}"
+        done.set()
+
+
+def token():
+    try:
+        return open(TOKEN_FILE).read().strip()
+    except OSError:
+        return secrets.token_hex(24)  # no agent token yet: nobody gets in
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        if self.path.split("?")[0] == "/health":
+            return self.send(200, {"ok": True, "mode": STATE["mode"], "error": STATE["error"]})
+        self.send(404, {"error": "not found"})
+
+    def do_POST(self):
+        if not secrets.compare_digest(self.headers.get("Authorization", ""), "Bearer " + token()):
+            return self.send(401, {"error": "bad or missing token"})
+        try:
+            a = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        except ValueError:
+            return self.send(400, {"error": "bad json"})
+        out, done = {}, threading.Event()
+        JOBS.put((self.path.strip("/"), a, out, done))
+        if not done.wait(110):
+            return self.send(504, {"error": "the page took too long"})
+        self.send(200, out)
+
+
+def main():
+    if sys.argv[1:2] in ([], ["serve"]):
+        threading.Thread(target=worker, daemon=True).start()
+        print(f"MONOLITH browser on http://127.0.0.1:{PORT}", flush=True)
+        ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()

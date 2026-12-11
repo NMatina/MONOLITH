@@ -1,0 +1,16 @@
+[Unit]
+Description=MONOLITH browser: one Chromium every agent can drive (127.0.0.1:8835)
+After=network-online.target monolith-agent.service
+
+[Service]
+User=@USER@
+Environment=HOME=@HOME@
+Environment=MONO_DATA=@DATA@
+Environment=PLAYWRIGHT_BROWSERS_PATH=@PREFIX@/browser/ms-playwright
+EnvironmentFile=-/etc/monolith/monolith.conf
+ExecStart=@PREFIX@/browser/venv/bin/python @PREFIX@/tools/monolith-browser serve
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

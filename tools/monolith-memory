@@ -14,7 +14,7 @@
 The key lives in ~/.config/monolith/memory.json (only you can read it). The first time, `setup` copies it from
 Open WebUI's monolith_brain tool, straight from Open WebUI's database file, so it works even when Open WebUI is off.
 """
-import json, os, pwd, re, shutil, sqlite3, subprocess, sys, urllib.error, urllib.parse, urllib.request
+import json, os, time, pwd, re, shutil, sqlite3, subprocess, sys, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF_FILE = os.environ.get("MONOLITH_CONF", "/etc/monolith/monolith.conf")
@@ -163,6 +163,207 @@ def forget(fid):
     return rest("factoids?id=eq.%s" % urllib.parse.quote(str(fid)), "PATCH", {"status": "deleted"}, prefer="return=representation")
 
 
+# ------------------------------------------------------------------ the neural net: neurons, synapses, weights
+DEAD = ("superseded", "deprecated", "deleted")
+EDGE_COLS = "from_slug,to_slug,edge_type,weight,cofire_count,note"
+
+
+def _q(v):
+    return urllib.parse.quote(str(v), safe="")
+
+
+def _tolerant(path, method, row, prefer="return=representation"):
+    """PATCH/POST, dropping columns this brain does not have (PostgREST answers 400 with the column name)."""
+    row = dict(row)
+    for _ in range(6):
+        try:
+            return rest(path, method, row, prefer=prefer)
+        except urllib.error.HTTPError as e:
+            msg = e.read().decode(errors="replace")
+            m = re.search(r"'([a-z_]+)' column|column \"?([a-z_]+)\"? ", msg)
+            col = m and (m.group(1) or m.group(2))
+            if e.code == 400 and col and col in row:
+                row.pop(col)
+                continue
+            raise RuntimeError(f"{e.code}: {msg[:300]}")
+    raise RuntimeError("could not write that row")
+
+
+def _slugify(t):
+    return re.sub(r"[^a-z0-9]+", "-", (t or "").lower()).strip("-")[:60] or "neuron"
+
+
+def _bump(slugs, col="read_count"):
+    """Count a read: neurons that get used get stronger in the map."""
+    for sl in list(slugs)[:12]:
+        try:
+            cur = rest("doctrine_neural?select=%s&slug=eq.%s" % (col, _q(sl))) or []
+            if cur:
+                rest("doctrine_neural?slug=eq.%s" % _q(sl), "PATCH", {col: (cur[0].get(col) or 0) + 1}, prefer="return=minimal")
+        except Exception:
+            return
+
+
+def edges_of(slugs):
+    if not slugs:
+        return []
+    inn = ",".join(_q(s) for s in slugs)
+    out = rest("doctrine_edges?select=%s&or=(from_slug.in.(%s),to_slug.in.(%s))&order=weight.desc.nullslast&limit=200" % (EDGE_COLS, inn, inn)) or []
+    return out
+
+
+def neuron(slug):
+    """One neuron, everything about it, and its synapses (strongest first)."""
+    rows = rest("doctrine_neural?select=*&slug=eq.%s" % _q(slug)) or []
+    if not rows:
+        return {"error": f"no neuron {slug!r}; search with /recall"}
+    n = {k: v for k, v in rows[0].items() if k != "embedding"}
+    syn = edges_of([slug])
+    names = {r["slug"]: r.get("title") for r in rest("doctrine_neural?select=slug,title&slug=in.(%s)" % ",".join(
+        _q(x) for x in {e["from_slug"] for e in syn} | {e["to_slug"] for e in syn} | {slug})) or []}
+    n["synapses"] = [{"dir": "out" if e["from_slug"] == slug else "in", "other": e["to_slug"] if e["from_slug"] == slug else e["from_slug"],
+                      "other_title": names.get(e["to_slug"] if e["from_slug"] == slug else e["from_slug"]), "type": e.get("edge_type"),
+                      "weight": e.get("weight"), "cofire": e.get("cofire_count"), "note": e.get("note")} for e in syn]
+    _bump([slug])
+    return n
+
+
+def recall(q, limit=8):
+    """Search, then spread activation along the synapses: matched neurons pull in their strongest neighbours,
+    ranked by synapse weight x neuron weight. Facts come along. This is how the net is meant to be read."""
+    hit = search(q, limit)
+    seeds = {r["slug"]: r for r in hit["rules"]}
+    act = {sl: 1.0 + (float(r.get("weight") or 0) / 100.0) for sl, r in seeds.items()}
+    syn = edges_of(list(seeds))
+    spread = {}
+    for e in syn:
+        for a, b in ((e["from_slug"], e["to_slug"]), (e["to_slug"], e["from_slug"])):
+            if a in seeds and b not in seeds:
+                w = float(e.get("weight") or 1) * (1 + 0.1 * float(e.get("cofire_count") or 0))
+                spread[b] = max(spread.get(b, 0), act[a] * w * 0.5)
+    near = []
+    if spread:
+        top = sorted(spread, key=spread.get, reverse=True)[:limit]
+        rows = rest("doctrine_neural?select=%s&slug=in.(%s)" % (RULE_COLS, ",".join(_q(x) for x in top))) or []
+        rows = [r for r in rows if (r.get("status") or "active") not in DEAD]
+        for r in rows:
+            r["activation"] = round(spread[r["slug"]] * (1 + float(r.get("weight") or 0) / 100.0), 3)
+        near = sorted(rows, key=lambda r: r["activation"], reverse=True)
+    _bump(seeds)
+    return {"facts": hit["facts"], "neurons": list(seeds.values()), "activated_by_synapses": near,
+            "synapses": [{k: e.get(k) for k in ("from_slug", "to_slug", "edge_type", "weight", "cofire_count")} for e in syn[:40]]}
+
+
+def _scale():
+    """The top of this brain's weight scale (100 unless its neurons use a bigger one)."""
+    rows = rest("doctrine_neural?select=weight&order=weight.desc.nullslast&limit=1") or []
+    return max(100.0, float((rows[0].get("weight") if rows else 0) or 0))
+
+
+def write_neuron(b):
+    """Create a neuron, or change one (by slug)."""
+    slug = (b.get("slug") or "").strip()
+    row = {k: b[k] for k in ("title", "short", "long", "kind", "weight", "tags", "summary_tldr", "status", "nick_priority") if b.get(k) not in (None, "")}
+    if isinstance(row.get("tags"), str):
+        row["tags"] = [t.strip() for t in row["tags"].split(",") if t.strip()]
+    if slug and rest("doctrine_neural?select=slug&slug=eq.%s" % _q(slug)):
+        out = _tolerant("doctrine_neural?slug=eq.%s" % _q(slug), "PATCH", row)
+        return {"changed": slug, "row": (out or [{}])[0].get("title")}
+    if not row.get("title"):
+        raise ValueError("a new neuron needs a title")
+    slug = slug or _slugify(row["title"])
+    if rest("doctrine_neural?select=slug&slug=eq.%s" % _q(slug)):
+        slug = slug + "-" + str(int(time.time()))[-5:]
+    row.update(slug=slug, status=row.get("status", "active"))
+    row.setdefault("kind", "fact")
+    row.setdefault("weight", _scale() / 2)
+    _tolerant("doctrine_neural", "POST", row)
+    return {"created": slug}
+
+
+def link(b):
+    """Make a synapse, or set its weight (0.1 to 5) and note."""
+    a, z = (b.get("from") or b.get("from_slug") or "").strip(), (b.get("to") or b.get("to_slug") or "").strip()
+    typ = (b.get("type") or b.get("edge_type") or "relates_to").strip().replace(" ", "_")
+    if not a or not z or a == z:
+        raise ValueError("give two different neuron slugs: from and to")
+    for sl in (a, z):
+        if not rest("doctrine_neural?select=slug&slug=eq.%s" % _q(sl)):
+            raise ValueError(f"no neuron {sl!r}")
+    w = max(0.1, min(5.0, float(b.get("weight") or 1)))
+    f = "doctrine_edges?from_slug=eq.%s&to_slug=eq.%s&edge_type=eq.%s" % (_q(a), _q(z), _q(typ))
+    row = {"weight": w}
+    if b.get("note"):
+        row["note"] = str(b["note"])[:500]
+    if rest(f.replace("doctrine_edges?", "doctrine_edges?select=from_slug&")):
+        _tolerant(f, "PATCH", row)
+        return {"synapse": f"{a} -{typ}-> {z}", "weight": w, "was": "updated"}
+    _tolerant("doctrine_edges", "POST", {"from_slug": a, "to_slug": z, "edge_type": typ, "cofire_count": 0, **row})
+    return {"synapse": f"{a} -{typ}-> {z}", "weight": w, "was": "created"}
+
+
+def reinforce(b):
+    """Strengthen (or weaken, with a negative amount) a neuron or a synapse. Neurons: weight 0..100. Synapses: 0.1..5."""
+    amt = float(b.get("amount") or 1)
+    if b.get("from") and b.get("to"):
+        f = "doctrine_edges?from_slug=eq.%s&to_slug=eq.%s" % (_q(b["from"]), _q(b["to"]))
+        rows = rest("doctrine_edges?select=%s&from_slug=eq.%s&to_slug=eq.%s" % (EDGE_COLS, _q(b["from"]), _q(b["to"]))) or []
+        if not rows:
+            return link({"from": b["from"], "to": b["to"], "type": "co_fires", "weight": max(0.3, 0.3 + amt * 0.1)})
+        out = []
+        for e in rows:
+            w = max(0.1, min(5.0, float(e.get("weight") or 1) + 0.1 * amt))
+            _tolerant(f + "&edge_type=eq.%s" % _q(e.get("edge_type")), "PATCH",
+                      {"weight": round(w, 3), "cofire_count": (e.get("cofire_count") or 0) + (1 if amt > 0 else 0)})
+            out.append({"synapse": f"{e['from_slug']} -{e.get('edge_type')}-> {e['to_slug']}", "weight": round(w, 3)})
+        return {"reinforced": out}
+    slug = b.get("slug")
+    rows = rest("doctrine_neural?select=slug,weight,reinforcement_count,violation_count&slug=eq.%s" % _q(slug)) or []
+    if not rows:
+        raise ValueError(f"no neuron {slug!r}")
+    r = rows[0]
+    cur, top = float(r.get("weight") or 0), _scale()
+    w = max(0, min(max(top, cur), cur + amt * top / 50.0))
+    row = {"weight": round(w, 2)}
+    if amt > 0:
+        row["reinforcement_count"] = (r.get("reinforcement_count") or 0) + 1
+    else:
+        row["violation_count"] = (r.get("violation_count") or 0) + 1
+    _tolerant("doctrine_neural?slug=eq.%s" % _q(slug), "PATCH", row)
+    return {"neuron": slug, "weight": row["weight"], "why": b.get("reason") or ""}
+
+
+def cofire(b):
+    """These neurons were used together: every pair gets a stronger synapse (Hebb: fire together, wire together)."""
+    sl = [s for s in (b.get("slugs") or []) if s][:6]
+    if len(sl) < 2:
+        raise ValueError("give at least two neuron slugs that were used together")
+    return {"pairs": [reinforce({"from": a, "to": z, "amount": 1}) for i, a in enumerate(sl) for z in sl[i + 1:]]}
+
+
+def edit_fact(b):
+    fid = b.get("id")
+    row = {k: b[k] for k in ("fact", "details", "about", "category", "importance") if b.get(k) not in (None, "")}
+    if not fid or not row:
+        raise ValueError("give the fact id and what to change")
+    out = _tolerant("factoids?id=eq.%s" % _q(fid), "PATCH", row)
+    return (out or [{"error": "no such fact"}])[0]
+
+
+def overview():
+    n = rest("doctrine_neural?select=kind,status&limit=5000") or []
+    live = [x for x in n if (x.get("status") or "active") not in DEAD]
+    kinds = {}
+    for x in live:
+        kinds[x.get("kind") or "?"] = kinds.get(x.get("kind") or "?", 0) + 1
+    e = rest("doctrine_edges?select=edge_type&limit=10000") or []
+    types = {}
+    for x in e:
+        types[x.get("edge_type") or "?"] = types.get(x.get("edge_type") or "?", 0) + 1
+    strong = rest("doctrine_neural?select=slug,title,weight&order=weight.desc.nullslast&limit=12") or []
+    return {"neurons": len(live), "kinds": kinds, "synapses": len(e), "synapse_types": types, "strongest": strong}
+
+
 # ------------------------------------------------------------------ HTTP service (127.0.0.1 only)
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -188,7 +389,13 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, boot())
             if u.path == "/recent":
                 return self.send(200, recent(int(q.get("n", ["15"])[0])))
-            return self.send(404, {"error": "try /search?q=, /boot, /recent, POST /remember, POST /forget"})
+            if u.path == "/recall":
+                return self.send(200, recall(q.get("q", [""])[0], int(q.get("limit", ["8"])[0])))
+            if u.path == "/neuron":
+                return self.send(200, neuron(q.get("slug", [""])[0]))
+            if u.path == "/overview":
+                return self.send(200, overview())
+            return self.send(404, {"error": "GET /search?q= /recall?q= /neuron?slug= /overview /boot /recent; POST /remember /forget /fact /neuron /link /reinforce /cofire"})
         except SystemExit as e:
             return self.send(503, {"error": str(e)})
         except Exception as e:
@@ -202,6 +409,9 @@ class H(BaseHTTPRequestHandler):
                                                body.get("importance", 3), body.get("tags"), body.get("source") or "api"))
             if self.path == "/forget":
                 return self.send(200, forget(body.get("id")))
+            ops = {"/neuron": write_neuron, "/link": link, "/reinforce": reinforce, "/cofire": cofire, "/fact": edit_fact}
+            if self.path in ops:
+                return self.send(200, ops[self.path](body))
             return self.send(404, {"error": "POST /remember or /forget"})
         except SystemExit as e:
             return self.send(503, {"error": str(e)})
@@ -260,32 +470,57 @@ def mcp():
 
 # ------------------------------------------------------------------ setup (root)
 def install_skill():
-    if not os.path.exists(SKILL_SRC):
-        return []
+    """Every MONOLITH skill (memory, hands) into every harness's skills folder."""
+    src_root = os.path.dirname(os.path.dirname(SKILL_SRC))
+    names = [n for n in sorted(os.listdir(src_root)) if os.path.exists(os.path.join(src_root, n, "SKILL.md"))] if os.path.isdir(src_root) else []
     done = []
     pw = pwd.getpwnam(USER)
     for d in SKILL_DIRS:
         root = os.path.join(UHOME, d.split("/")[0])
         if d != ".agents/skills" and not os.path.isdir(root):
             continue  # that harness is not installed
-        dest = os.path.join(UHOME, d, "monolith-memory")
-        os.makedirs(dest, exist_ok=True)
-        shutil.copy(SKILL_SRC, os.path.join(dest, "SKILL.md"))
-        if os.geteuid() == 0:
-            for path in (os.path.join(UHOME, d), dest, os.path.join(dest, "SKILL.md")):
-                os.chown(path, pw.pw_uid, pw.pw_gid)
-        done.append(dest)
+        for name in names:
+            dest = os.path.join(UHOME, d, name)
+            os.makedirs(dest, exist_ok=True)
+            shutil.copy(os.path.join(src_root, name, "SKILL.md"), os.path.join(dest, "SKILL.md"))
+            if os.geteuid() == 0:
+                for path in (os.path.join(UHOME, d), dest, os.path.join(dest, "SKILL.md")):
+                    os.chown(path, pw.pw_uid, pw.pw_gid)
+            done.append(dest)
     return done
+
+
+def install_hermes_mcp():
+    """Hermes reads MCP servers from ~/.hermes/config.yaml: add MONOLITH Hands once."""
+    cfg = os.path.join(UHOME, ".hermes", "config.yaml")
+    if not os.path.exists(cfg):
+        return "hermes not installed"
+    text = open(cfg, encoding="utf-8").read()
+    if re.search(r"^\s{2}monolith:\s*$", text, re.M):
+        return "already there"
+    agent = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "agent", "monolith-agent.py")
+    entry = ("  monolith:\n    command: /usr/bin/python3\n    args: [%s, mcp]\n    timeout: 1900\n" % json.dumps(agent))
+    if re.search(r"^mcp_servers:\s*(\{\})?\s*$", text, re.M):
+        text = re.sub(r"^mcp_servers:\s*(\{\})?\s*$", "mcp_servers:\n" + entry.rstrip("\n"), text, count=1, flags=re.M)
+    else:
+        text = text.rstrip("\n") + "\n\nmcp_servers:\n" + entry
+    with open(cfg, "w", encoding="utf-8") as f:
+        f.write(text)
+    return "added"
 
 
 BEGIN, END = "<!-- MONOLITH memory: begin (managed, edits inside are replaced) -->", "<!-- MONOLITH memory: end -->"
 AGENTS_BLOCK = BEGIN + """
-## Long-term memory (this computer)
-You share one long-term memory with every other model and harness on this machine.
-- At the start of a session, read the user's standing rules and follow them: `curl -s http://127.0.0.1:8834/boot`
-- Before answering anything about the user, their businesses, projects, people, machines or preferences, search first: `curl -s "http://127.0.0.1:8834/search?q=two+or+three+words"`
-- When the user states a durable fact, decision, preference or correction, or asks you to remember something, save it (one fact per call): `curl -s -X POST http://127.0.0.1:8834/remember -H 'Content-Type: application/json' -d '{"fact":"...","about":"...","importance":3}'`
-- Never save passwords, keys, card or account numbers, or your own guesses. Details: the monolith-memory skill.
+## MONOLITH: memory and hands on this computer
+You share one neural net (neurons, synapses, weights) and one set of hands with every other model and harness here.
+Use the MONOLITH tools if they are listed (DSH: `mcp__monolith__*`); otherwise run `monolith-hands call <tool> '<json>'`
+in the terminal (`monolith-hands tools` lists them; skill: monolith-hands).
+- Start of a session: `memory_boot`, and follow those rules.
+- Before answering anything about the user, their businesses, projects, people, boats, machines or preferences: `brain_recall` (it follows the synapses).
+- The user states a durable fact, decision, preference or correction, or asks you to remember: `memory_remember` or `brain_write`; wire it with `brain_link`.
+- After an answer that used several neurons: `brain_cofire`; when something proves right or wrong: `brain_reinforce`.
+- Hands: terminal, every file, a real browser, web search, MONOLITH's tabs, music, visualizers and offline library (`library_search`).
+- Held actions wait for the user in the dashboard (Harness > Hands). Never save or type passwords, keys or account numbers.
 """ + END
 
 
@@ -326,6 +561,10 @@ def setup():
         out["key"] = "already set"
     out["skill"] = install_skill()
     out["instructions"] = install_instructions()
+    try:
+        out["hermes_mcp"] = install_hermes_mcp()
+    except Exception as e:
+        out["hermes_mcp"] = f"skipped: {e}"
     if os.geteuid() == 0 and os.path.exists("/etc/systemd/system/monolith-memory.service"):
         subprocess.run(["systemctl", "daemon-reload"])
         subprocess.run(["systemctl", "enable", "monolith-memory"], capture_output=True)

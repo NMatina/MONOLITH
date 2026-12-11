@@ -7,13 +7,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Python compiles
         run: |
-          for f in dashboard/*.py selfdev/*.py agent/*.py voice/*.py tools/*.py tools/monolith-files-agent tools/kiwix-progress tools/monolith-backup-status harness/monolith-harness harness/dsh-want tools/monolith-setup-brain tools/monolith-models tools/monolith-addons tools/monolith-memory; do
+          for f in dashboard/*.py selfdev/*.py agent/*.py voice/*.py tools/*.py tools/monolith-files-agent tools/kiwix-progress tools/monolith-backup-status harness/monolith-harness harness/dsh-want tools/monolith-setup-brain tools/monolith-models tools/monolith-addons tools/monolith-memory tools/monolith-browser; do
             python3 -m py_compile "$f"
           done
       - name: Python lint (errors only)
         run: pipx run ruff check --select F .
       - name: Shell scripts
-        run: shellcheck tools/monolith-engine bin/monolith-term tools/monolith-term-setup && shellcheck -S warning install.sh uninstall.sh purge.sh bin/monolith bin/monolith-brain bin/monolith-deploy bin/monolith-update tools/downloads tools/kiwix-get tools/kiwix-promote tools/kiwix-resume tools/kiwix-status
+        run: shellcheck tools/monolith-engine bin/monolith-term tools/monolith-term-setup tools/monolith-browser-setup && shellcheck -S warning install.sh uninstall.sh purge.sh bin/monolith bin/monolith-brain bin/monolith-deploy bin/monolith-update tools/downloads tools/kiwix-get tools/kiwix-promote tools/kiwix-resume tools/kiwix-status
       - name: Dashboard JavaScript parses
         run: |
           node -e "new Function(require('fs').readFileSync('dashboard/ui/mono-dock.js','utf8'))"
@@ -24,3 +24,5 @@ jobs:
         run: bash tests/test_harness.sh
       - name: Models tab tests
         run: bash tests/test_models.sh
+      - name: Hands tests
+        run: bash tests/test_hands.sh

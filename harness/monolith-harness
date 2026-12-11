@@ -252,6 +252,14 @@ def apply(st=None, cat=None):
                       "            input: [%s]" % ("text, image" if r["vision"] else "text"),
                       "            reasoningEfforts:", "              'off': none", "              low: low",
                       "              high: high", "              xhigh: xhigh"]
+    # MONOLITH Hands over MCP: terminal, every file, the browser, the neural net, tabs, music and the offline library
+    agent = os.path.join(PREFIX, "agent", "monolith-agent.py")
+    if os.path.exists(agent) and os.environ.get("MONOLITH_HANDS_MCP", "1") != "0":
+        block += ["- insert:", "    - id: monolith-hands", "      name: '@deepseek-ai/dsh-mcp-client'", "      config:",
+                  "        serverName: monolith", "        transport: stdio", "        command: /usr/bin/python3",
+                  "        args: [%s, mcp]" % json.dumps(agent), "        env: {HOME: %s, PATH: /usr/local/bin:/usr/bin:/bin}" % json.dumps(HOME), "        cwd: %s" % json.dumps(HOME),
+                  "        toolCallTimeoutMs: 1900000", "        startupTimeoutMs: 30000", "        closeTimeoutMs: 5000",
+                  "        expandTemplates: false", "        failOnStartupError: false"]
     block.append(END)
     path = os.path.join(PROFILE, "cordis.patch.yml")
     try:

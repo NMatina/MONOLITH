@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.5 (2026-12-10)
+
+**MONOLITH Hands: the same hands and the same brain for every harness and every model.**
+
+- **One tool set, every door.** The agent on 8832 is now MONOLITH Hands, reachable as an MCP server (`monolith-agent.py mcp`, wired into DSH's profile and Hermes' config automatically), as Open WebUI's "MONOLITH Hands" tool, as an OpenAPI server, and from any shell (`monolith-hands call <tool> '<json>'`). A `monolith-hands` skill and the global AGENTS.md tell every model how to use it.
+- **A real browser the agents drive** (`tools/monolith-browser`, Playwright + Chromium in MONOLITH's own folder, service on 8835): open, read the page with numbered [refs], click, type, keys, scroll, back, tabs, screenshots. It opens on your screen when it can, with its own profile. It refuses password and card fields.
+- **Terminal with permissions.** Read-only basics run at once; everything else waits for your OK unless you allow it. A never-run list blocks the disasters.
+- **Every file.** See and search the whole computer (by name and by text); write, edit, copy, move and delete (to the Trash) with permission. Approved changes are staged and applied exactly as shown.
+- **Harness tab > 🖐 HANDS**: allowed / ask me / off for seeing, writing, editing, moving, deleting, the terminal and the browser; the list of commands that run without asking; everything waiting for your OK with Approve, Approve + always allow, and Reject. A yellow badge shows when something waits.
+- **The neural net, properly.** New memory operations: `brain_recall` (search, then spread activation along the synapses, weight x synapse strength), `brain_neuron`, `brain_overview`, `brain_write`, `brain_link`, `brain_reinforce`, `brain_cofire` (fire together, wire together), `memory_edit`, `memory_forget`. Reading a neuron counts toward its use.
+- **MONOLITH itself for the agents**: `monolith_info` and `monolith_do` (open tabs, play stations, pause, next, volume, themes, visualizers, system readings) and `library_search` (the offline books).
+
 ## 4.4 (2026-12-10)
 
 - Runs the 4.3 Open WebUI hookup (it needs the new updater, which this release brings in).

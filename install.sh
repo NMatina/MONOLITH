@@ -426,6 +426,8 @@ else
     ok "http://monolith opens the dashboard"
 fi
 
+sudo env PREFIX="$PREFIX" "$PREFIX/tools/monolith-browser-setup" >/dev/null 2>&1 && ok "browser for the agents (127.0.0.1:8835)" || warn "agent browser did not install (later: sudo $PREFIX/tools/monolith-browser-setup)"
+printf '#!/bin/sh\nexec python3 %s/agent/monolith-agent.py "$@"\n' "$PREFIX" | sudo tee /usr/local/bin/monolith-hands >/dev/null && sudo chmod 755 /usr/local/bin/monolith-hands
 sudo "$PREFIX/tools/monolith-term-setup" >/dev/null 2>&1 && ok "terminal in the dashboard (Terminal tab)" || warn "no terminal tab (ttyd did not install)"
 sudo ln -sf "$PREFIX/tools/monolith-memory" /usr/local/bin/monolith-memory
 sudo MONO_USER="$ME" MONO_HOME="$HOME" "$PREFIX/tools/monolith-memory" setup >/dev/null 2>&1 && ok "memory for every harness on 127.0.0.1:8834 (skill: monolith-memory)" \

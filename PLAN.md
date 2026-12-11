@@ -27,10 +27,10 @@ Last update: 2026-12-10, 21:45 Pacific (MONOLITH 4.1)
 ## Downloads
 | Model | 8-bit size | Where | State |
 |---|---|---|---|
-| Qwen4-35B-A3B Uncensored (AtomicChat) Q8_0 | 61 GB | ~/models | downloading |
-| Inkling 2 Mini UD-Q8_K_XL | 23.5 GB | ~/models | downloading |
-| Gemma 4 31B UD-Q8_K_XL | 36 GB | ~/models | downloading |
-| GLM-5.3-Flash Q8_0 | 341 GB | SLOW | downloading again (hf download, started from the Terminal tab; 239 GB on disk incl. stale partial files to clean after) |
+| Qwen4-35B-A3B Uncensored (AtomicChat) Q8_0 | 61 GB | ~/models | downloading (33 GB at 13:45Z) |
+| Inkling 2 Mini UD-Q8_K_XL | 23.5 GB | ~/models | **done** 2026-12-11 (with vision file); not in a slot, Nick picks |
+| Gemma 4 31B UD-Q8_K_XL | 36 GB | ~/models | downloading (28 GB at 13:45Z) |
+| GLM-5.3-Flash Q8_0 | 341 GB | SLOW | downloading (hf download from the Terminal tab; 261 GB on disk at 13:45Z incl. stale partial files to clean after) |
 | Inkling 2 Small UD-Q8_K_XL | 484 GB | | **does not fit any disk**: needs a new drive |
 | Nemotron 3.5 Super Q8_0 | 132 GB | | after GLM, if space allows |
 | Ling 3.2 air Q8_0 | 136 GB | | after GLM, if space allows |

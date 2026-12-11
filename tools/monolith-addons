@@ -56,7 +56,7 @@ COMFY_NODES = {"ComfyUI-Manager": "https://github.com/Comfy-Org/ComfyUI-Manager"
 
 def run(cmd, user=False, check=False, timeout=1800, **kw):
     if user and os.geteuid() == 0 and USER != "root":
-        cmd = ["runuser", "-u", USER, "--"] + cmd
+        cmd = [shutil.which("runuser") or "/usr/sbin/runuser", "-u", USER, "--"] + cmd  # the user's PATH below has no /usr/sbin
     env = dict(os.environ, HOME=UHOME, PATH="%s/.local/bin:/usr/local/bin:/usr/bin:/bin" % UHOME) if user else None
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, **kw)
     if check and r.returncode:

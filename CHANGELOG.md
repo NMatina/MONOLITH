@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.6 (2026-12-11)
+
+- Add-ons that install as you (ComfyUI, Hermes) start properly: the installer looked for `runuser` on your own PATH, which has no /usr/sbin.
+
 ## 5.5 (2026-12-11)
 
 - Brings in the studio's picture recipes folder (5.4 needed the new updater to copy it).

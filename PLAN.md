@@ -31,6 +31,7 @@ Last update: 2026-12-10, 21:45 Pacific (MONOLITH 4.1)
 | Inkling 2 Mini UD-Q8_K_XL | 23.5 GB | ~/models | **done** 2026-12-11 (with vision file); not in a slot, Nick picks |
 | Gemma 4 31B UD-Q8_K_XL | 36 GB | ~/models | **done** 2026-12-11 (with vision file); not in a slot, Nick picks |
 | GLM-5.3-Flash Q8_0 | 341 GB | SLOW | downloading (hf download from the Terminal tab; 269 GB on disk at 16:07Z incl. stale partial files to clean after) |
+| MiniMax H3 FL2VA (BF16) + H3 Turbo LoRAs (lightx2v, v1.3 4-step + 8-step, BF16) | ~147 GB | ~/models/minimax-h3 | downloading since 2026-12-11 17:00Z (hf download from the Terminal tab, log ~/monolith/state/models/minimax-h3.log). Video + stereo audio generator (33B), not a chat model: no slot. Runs in ComfyUI / Diffusers / LightX2V, needs the V100s |
 | Inkling 2 Small UD-Q8_K_XL | 484 GB | | **does not fit any disk**: needs a new drive |
 | Nemotron 3.5 Super Q8_0 | 132 GB | | after GLM, if space allows |
 | Ling 3.2 air Q8_0 | 136 GB | | after GLM, if space allows |

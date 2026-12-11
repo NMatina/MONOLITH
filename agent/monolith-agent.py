@@ -711,6 +711,37 @@ def library_search(query):
     return clip("\n\n".join(f"[{i + 1}] {p.get('source', '')}  {p.get('url', '')}\n{(p.get('text') or '').strip()}" for i, p in enumerate(ps)), 16000)
 
 
+# ---------- the swarm (tools/monolith-swarm): named workers in parallel, then @verifier ----------
+def _swarm(*args):
+    tool = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "tools", "monolith-swarm")
+    try:
+        p = subprocess.run([sys.executable, tool, *args], capture_output=True, text=True, timeout=60)
+        return (p.stdout or p.stderr).strip()[:16000]
+    except Exception as e:
+        return f"the swarm could not start ({type(e).__name__}: {e})"
+
+
+def swarm_roles():
+    """The worker roles the swarm can use (researcher, coder, operator, librarian, verifier, plus any the user added)."""
+    return _swarm("roles")
+
+
+def swarm_start(goal, workers=""):
+    """Start a swarm in the background: named workers run at the same time on the local brain with MONOLITH Hands and the
+    neural net, then @verifier checks their work. workers (optional) is a JSON list like
+    [{"name": "find-prices", "role": "researcher", "task": "..."}]; leave it empty and the brain plans them. Returns a run id."""
+    try:
+        plan = json.loads(workers) if isinstance(workers, str) and workers.strip() else (workers or [])
+    except ValueError:
+        return "workers must be a JSON list of {name, role, task}"
+    return _swarm("start", str(goal), json.dumps(plan)) if plan else _swarm("start", str(goal))
+
+
+def swarm_status(id=""):
+    """A swarm run's progress, each worker's report, and @verifier's final answer once done (no id: the latest runs)."""
+    return _swarm("status", *( [str(id)] if id else []))
+
+
 S, I, B = "string", "integer", "boolean"
 TOOLS = {
     # memory: the neural net every model and harness shares
@@ -736,6 +767,10 @@ TOOLS = {
     "monolith_do": (monolith_do, {"action": (S, "open_tab, play_station, pause_music, next_song, set_volume, set_theme, set_visualizer, get_stat"),
                                   "value": (S, "the tab, station, level, theme, visualizer or reading")}, ["action"]),
     "library_search": (library_search, {"query": (S, "what to look up")}, ["query"]),
+    # the swarm
+    "swarm_roles": (swarm_roles, {}, []),
+    "swarm_start": (swarm_start, {"goal": (S, "the whole job"), "workers": (S, "optional JSON list of {name, role, task}")}, ["goal"]),
+    "swarm_status": (swarm_status, {"id": (S, "run id from swarm_start")}, []),
     # the terminal
     "run_command": (run_command, {"command": (S, "the bash command"), "timeout": (I, "seconds, default 120, max 1800"),
                                   "cwd": (S, "folder to run in, default home")}, ["command"]),

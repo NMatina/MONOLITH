@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.9 (2026-12-11)
+
+**The swarm, after Gemini Neon.**
+
+- **Named workers in parallel, then @verifier.** `tools/monolith-swarm` splits a job into named workers that run at the same time on your brain (3 at once by default, `MONOLITH_SWARM_PARALLEL`). Each worker uses MONOLITH Hands, limited to its role's tools, with the same permissions; held actions wait in Harness > Hands. Each one starts from your standing rules and a brain_recall on its task. Then @verifier checks every report (opens the files, reruns the commands, fetches the sources, recalls the neurons), marks each CONFIRMED / WRONG / UNCHECKED, writes the final answer, and strengthens the neurons that proved right together (brain_cofire) or weakens the wrong ones.
+- **Roles as files**, like Neon's `.agents/agents/*.md`: researcher, coder, operator, librarian, verifier ship with MONOLITH; put your own (or your version of one) in `~/.agents/agents/`.
+- **Every harness can coordinate one**: Hands tools `swarm_roles`, `swarm_start` (give the workers, or let the brain plan them), `swarm_status`; the `monolith-swarm` skill; `monolith-swarm` from any shell.
+- **Harness tab > 🐝 SWARM**: give it a job and press Start; each run shows its workers, their tool calls and reports, and the verified final answer.
+
 ## 4.8 (2026-12-10)
 
 - The agents' browser really opens on your desktop now (the display reaches Chromium at launch).

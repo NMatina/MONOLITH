@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""MONOLITH swarm: split a job into named workers that run at the same time on the local brain, then @verifier checks them.
+
+  monolith-swarm roles                         list the roles (~/.agents/agents/*.md, shipped defaults included)
+  monolith-swarm start "<goal>" ['<plan json>']  start a run in the background; prints its id
+                                               plan: [{"name": "find-parts", "role": "researcher", "task": "..."}, ...]
+                                               no plan: the brain writes one from the roles
+  monolith-swarm status [id]                   one run (or the latest runs)
+  monolith-swarm run <id>                      (internal) carry out a run
+
+Every worker gets MONOLITH Hands (only the tools its role lists), the same permissions (held actions wait in
+Harness > Hands) and the shared neural net: it starts from memory_boot and a brain_recall on its task.
+Roles are plain markdown with a little frontmatter (name, description, tools, optional slot), like Gemini Neon's
+.agents/agents/*.md. Put your own in ~/.agents/agents/ to add or override one.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+PREFIX = os.path.dirname(HERE)
+HOME = os.path.expanduser("~")
+DATA = os.environ.get("MONO_DATA", f"{HOME}/monolith")
+RUNS = f"{DATA}/state/swarm"
+SHIPPED = os.path.join(PREFIX, "swarm", "agents")
+MINE = os.path.join(HOME, ".agents", "agents")
+BRAIN = os.environ.get("MONOLITH_BRAIN_URL", "http://127.0.0.1:%s/v1" % os.environ.get("MONOLITH_PORT", "18080"))
+PARALLEL = max(1, int(os.environ.get("MONOLITH_SWARM_PARALLEL", "3")))
+MAX_STEPS = int(os.environ.get("MONOLITH_SWARM_STEPS", "14"))
+MAX_WORKERS = 6
+os.makedirs(RUNS, exist_ok=True)
+
+_agent = None
+_AGENT_LOCK = threading.Lock()
+
+
+def hands():
+    """MONOLITH Hands, loaded in-process: the same tools, permissions and approval list every harness uses."""
+    global _agent
+    with _AGENT_LOCK:
+        if _agent is None:
+            path = os.path.join(PREFIX, "agent", "monolith-agent.py")
+            loader = importlib.machinery.SourceFileLoader("monolith_agent", path)
+            spec = importlib.util.spec_from_loader("monolith_agent", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            _agent = mod
+    return _agent
+
+
+# ---------------------------------------------------------------- roles
+def parse_role(path):
+    text = open(path, encoding="utf-8").read()
+    m = re.match(r"^---\s*\n(.*?)\n---\s*\n(.*)$", text, re.S)
+    meta, body = {}, text
+    if m:
+        body = m.group(2)
+        for line in m.group(1).splitlines():
+            k, _, v = line.partition(":")
+            if k.strip():
+                meta[k.strip().lower()] = v.strip()
+    name = meta.get("name") or os.path.basename(path)[:-3]
+    tools = [t.strip() for t in meta.get("tools", "all").split(",") if t.strip()]
+    return {"name": name, "description": meta.get("description", ""), "tools": tools, "slot": meta.get("slot", ""),
+            "prompt": body.strip(), "file": path}
+
+
+def roles():
+    out = {}
+    for d in (SHIPPED, MINE):  # yours override the shipped ones with the same name
+        if os.path.isdir(d):
+            for f in sorted(os.listdir(d)):
+                if f.endswith(".md"):
+                    try:
+                        r = parse_role(os.path.join(d, f))
+                        out[r["name"]] = r
+                    except OSError:
+                        pass
+    return out
+
+
+# ---------------------------------------------------------------- the brain
+def brain_model(slot=""):
+    try:
+        with urllib.request.urlopen(BRAIN + "/models", timeout=10) as r:
+            ids = [m["id"] for m in json.load(r).get("data", [])]
+    except Exception:
+        ids = []
+    for want in ([f"monolith-{slot}"] if slot else []) + ["qwen4", "monolith-ultra", "monolith-high", "monolith-medium", "monolith-low"]:
+        if want in ids:
+            return want
+    return ids[0] if ids else "qwen4"
+
+
+def chat(model, messages, tools=None, max_tokens=4096):
+    body = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": 0.3}
+    if tools:
+        body["tools"] = tools
+        body["tool_choice"] = "auto"
+    req = urllib.request.Request(BRAIN + "/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=1800) as r:
+        return json.load(r)["choices"][0]["message"]
+
+
+def tool_specs(names):
+    a = hands()
+    allowed = list(a.TOOLS) if names in (["all"], []) else [n for n in names if n in a.TOOLS]
+    return [{"type": "function", "function": {"name": n, "description": a._doc(a.TOOLS[n][0]),
+                                              "parameters": a._schema(a.TOOLS[n][1], a.TOOLS[n][2])}} for n in allowed], set(allowed)
+
+
+# ---------------------------------------------------------------- runs
+def run_path(rid):
+    return os.path.join(RUNS, rid + ".json")
+
+
+LOCK = threading.Lock()
+
+
+def load(rid):
+    return json.load(open(run_path(rid)))
+
+
+def save(run):
+    with LOCK:
+        tmp = run_path(run["id"]) + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(run, f, indent=1)
+        os.replace(tmp, run_path(run["id"]))
+
+
+def boot_context(task):
+    """What every worker starts with: the user's standing rules and what the neural net knows about the task."""
+    a = hands()
+    rules = a.call("memory_boot", {})[:3000]
+    recall = a.call("brain_recall", {"query": " ".join(re.findall(r"[A-Za-z0-9][\w.-]{2,}", task)[:6]) or task[:60]})[:5000]
+    return f"USER'S STANDING RULES (follow them):\n{rules}\n\nWHAT THE NEURAL NET KNOWS ABOUT THIS TASK:\n{recall}"
+
+
+def work(run, w, extra=""):
+    """One worker: a tool-using loop on the local brain."""
+    r = roles().get(w["role"]) or roles().get("researcher") or {"name": w["role"], "tools": ["all"], "prompt": "", "slot": ""}
+    specs, allowed = tool_specs(r["tools"])
+    model = brain_model(r.get("slot", ""))
+    w.update(state="working", model=model, started=time.strftime("%H:%M:%S"), steps=[])
+    save(run)
+    sysmsg = (f"You are worker '{w['name']}' in a MONOLITH swarm, role: {r['name']}.\n{r['prompt']}\n\n"
+              f"The whole job (for context): {run['goal']}\nYour part only: {w['task']}\n\n"
+              "Use your tools; do not guess what a tool could tell you. Held actions wait for the user: say so and continue. "
+              "When done, reply with your report (no more tool calls). Keep it under 400 words, facts first, sources named.")
+    try:
+        msgs = [{"role": "system", "content": sysmsg},
+                {"role": "user", "content": boot_context(w["task"]) + ("\n\n" + extra if extra else "") + "\n\nBegin."}]
+        for step in range(MAX_STEPS):
+            m = chat(model, msgs, specs or None)
+            calls = m.get("tool_calls") or []
+            msgs.append({k: v for k, v in m.items() if k in ("role", "content", "tool_calls")} | {"role": "assistant"})
+            if not calls:
+                w.update(state="done", report=(m.get("content") or "").strip() or "(no report)")
+                break
+            for c in calls[:4]:
+                fn = c.get("function", {})
+                name = fn.get("name", "")
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except ValueError:
+                    args = {}
+                out = hands().call(name, args) if name in allowed else f"{name} is not one of your tools"
+                w["steps"].append({"tool": name, "args": json.dumps(args)[:200], "out": out[:300]})
+                msgs.append({"role": "tool", "tool_call_id": c.get("id", name), "content": out[:6000]})
+            save(run)
+        else:
+            msgs.append({"role": "user", "content": "Out of steps. Write your report now from what you have."})
+            m = chat(model, msgs)
+            w.update(state="done", report=(m.get("content") or "").strip() + "\n(stopped at the step limit)")
+    except Exception as e:
+        w.update(state="failed", report=f"{type(e).__name__}: {e}")
+    w["finished"] = time.strftime("%H:%M:%S")
+    save(run)
+
+
+def plan(run):
+    """No plan given: the brain splits the goal into named workers using the roles."""
+    rs = {n: r for n, r in roles().items() if n != "verifier"}
+    menu = "\n".join(f"- {n}: {r['description']}" for n, r in rs.items())
+    msgs = [{"role": "system", "content": "You split jobs into parallel workers. Answer with JSON only."},
+            {"role": "user", "content": f"Job: {run['goal']}\n\nRoles:\n{menu}\n\nSplit the job into 1 to {MAX_WORKERS - 1} workers that can run at the same "
+                                        "time without waiting for each other. Give each a short kebab-case name, a role from the list, and a concrete task. "
+                                        'Answer exactly: [{"name": "...", "role": "...", "task": "..."}]'}]
+    text = chat(brain_model(), msgs, max_tokens=1500).get("content") or ""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    m = re.search(r"\[.*\]", text, re.S)
+    items = json.loads(m.group(0)) if m else []
+    return [{"name": str(i.get("name") or f"worker-{n + 1}")[:40], "role": i.get("role") if i.get("role") in rs else "researcher",
+             "task": str(i.get("task") or run["goal"])[:2000]} for n, i in enumerate(items[:MAX_WORKERS - 1]) if isinstance(i, dict)]
+
+
+def execute(rid):
+    run = load(rid)
+    run.update(state="planning" if not run["workers"] else "working", pid=os.getpid())
+    save(run)
+    try:
+        if not run["workers"]:
+            run["workers"] = [dict(w, state="waiting") for w in plan(run)] or [{"name": "solo", "role": "researcher", "task": run["goal"], "state": "waiting"}]
+            run["state"] = "working"
+            save(run)
+        sem = threading.Semaphore(PARALLEL)
+
+        def go(w):
+            with sem:
+                work(run, w)
+        ts = [threading.Thread(target=go, args=(w,)) for w in run["workers"]]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        run["state"] = "verifying"
+        v = {"name": "verifier", "role": "verifier", "task": "Check every worker report below, then write the final answer.", "state": "waiting"}
+        run["verifier"] = v
+        save(run)
+        reports = "\n\n".join(f"=== {w['name']} ({w['role']}, {w.get('state')}) ===\n{w.get('report', '')}" for w in run["workers"])
+        work(run, v, extra="WORKER REPORTS TO CHECK:\n" + reports)
+        run.update(state="done", answer=v.get("report", ""), finished=time.strftime("%Y-%m-%d %H:%M"))
+    except Exception as e:
+        run.update(state="failed", answer=f"{type(e).__name__}: {e}", finished=time.strftime("%Y-%m-%d %H:%M"))
+    save(run)
+
+
+def start(goal, workers=None):
+    goal = str(goal or "").strip()
+    if not goal:
+        return {"error": "give the swarm a goal"}
+    rs = roles()
+    clean = []
+    for i, w in enumerate((workers or [])[:MAX_WORKERS]):
+        if isinstance(w, dict) and w.get("task"):
+            clean.append({"name": re.sub(r"[^\w-]", "-", str(w.get("name") or f"worker-{i + 1}"))[:40],
+                          "role": w.get("role") if w.get("role") in rs and w.get("role") != "verifier" else "researcher",
+                          "task": str(w["task"])[:2000], "state": "waiting"})
+    rid = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+    save({"id": rid, "goal": goal[:3000], "state": "queued", "created": time.strftime("%Y-%m-%d %H:%M"), "workers": clean})
+    subprocess.Popen([sys.executable, os.path.realpath(__file__), "run", rid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, cwd=HOME)
+    return {"id": rid, "workers": [w["name"] for w in clean] or "the brain is planning them"}
+
+
+def status(rid=""):
+    if rid:
+        try:
+            return load(rid)
+        except (OSError, ValueError):
+            return {"error": f"no run {rid}"}
+    out = []
+    for f in sorted(os.listdir(RUNS), reverse=True)[:10]:
+        if f.endswith(".json"):
+            try:
+                r = json.load(open(os.path.join(RUNS, f)))
+                out.append({"id": r["id"], "goal": r["goal"][:120], "state": r["state"], "created": r.get("created"),
+                            "workers": [f"{w['name']}:{w.get('state')}" for w in r.get("workers", [])]})
+            except (OSError, ValueError, KeyError):
+                pass
+    return out
+
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        print(__doc__)
+    elif a[0] == "roles":
+        for r in roles().values():
+            print(f"{r['name']}: {r['description']}  [{', '.join(r['tools'])}]")
+    elif a[0] == "start" and len(a) > 1:
+        print(json.dumps(start(a[1], json.loads(a[2]) if len(a) > 2 else None)))
+    elif a[0] == "status":
+        print(json.dumps(status(a[1] if len(a) > 1 else ""), indent=1))
+    elif a[0] == "run" and len(a) > 1:
+        execute(a[1])
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()

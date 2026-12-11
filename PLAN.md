@@ -61,7 +61,7 @@ Space: NVMe ~387 GB free minus ~115 GB still coming = ~270 GB left. SLOW 272 GB 
 - One tool set (agent on 8832): terminal, every file, real browser (8835), web search, neural net (recall with synapse spreading, write, link, reinforce, cofire), dashboard tabs/music/visualizers/themes, offline library.
 - Doors: MCP (`monolith-agent.py mcp`) in DSH's profile and Hermes' config; Open WebUI tool "MONOLITH Hands" on every MONOLITH model; OpenAPI; `monolith-hands call` from any shell; skill monolith-hands + global AGENTS.md.
 - Permissions: Harness tab > HANDS (allowed / ask me / off per area, command allow-list, approvals with "always allow"). Defaults: see and search everything; write, edit, move, delete and non-basic commands ask; browser allowed; passwords never typed.
-- Next: Gemini-Neon-style swarm on top of Hands (proposed, waiting for Nick).
+- Swarm (4.9): named workers in parallel on the brain with Hands + neural net, then @verifier; roles in swarm/agents and ~/.agents/agents; Harness > Swarm. Faster with the V100s (more parallel slots).
 
 ## Watching (not yet)
 - **Ciru Qwen4-35B MASTERCLASS 6.0** (ciruai): fast on AMD Strix Halo through its own Loom engine. Today's build is below 8-bit with heavy speculative decoding; a Q8 edition is promised. Check again when the Q8 is out and whether Loom runs on NVIDIA/V100.

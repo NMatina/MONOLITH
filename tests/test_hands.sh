@@ -29,4 +29,7 @@ ok "Open WebUI tool code compiles" 'python3 -c "
 import importlib.machinery as m,importlib.util as u
 l=m.SourceFileLoader(\"a\",\"agent/monolith-agent.py\");s=u.spec_from_loader(\"a\",l);a=u.module_from_spec(s);l.exec_module(a);compile(a.owui_code(),\"t\",\"exec\")"'
 ok "browser service compiles" 'python3 -m py_compile tools/monolith-browser'
+ok "swarm roles ship" '[ "$(python3 tools/monolith-swarm roles | wc -l)" -ge 5 ]'
+ok "swarm tools are in Hands" '[ "$($A tools | grep -c "^swarm_start")" = 1 ]'
+ok "your own role overrides a shipped one" 'mkdir -p "$T/.agents/agents" && printf -- "---\nname: coder\ndescription: mine\ntools: read_file\n---\nhi\n" > "$T/.agents/agents/coder.md" && python3 tools/monolith-swarm roles | grep -q "^coder: mine"'
 echo "passed $pass, failed $fail"; [ "$fail" = 0 ]

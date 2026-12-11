@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 4.8 · 2026-12-10"
-RELEASE = "4.8"
+VERSION = "MONOLITH 4.9 · 2026-12-11"
+RELEASE = "4.9"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -533,6 +533,37 @@ def hands_do(body):
     msgs = needle_run([{"name": act, "arguments": a}])
     LOG.info("ACTION hands %s %r -> %s", act, val, msgs)
     return {"msg": " · ".join(m for m in msgs if m) or "done"}
+
+
+
+# ---------------------------------------------------------------- 4.9: the swarm (named workers + @verifier)
+SWARM_TOOL = os.path.join(PREFIX_DIR, "tools", "monolith-swarm")
+
+
+def swarm_call(*args, timeout=60):
+    cmd = ["python3", SWARM_TOOL, *args]
+    if os.geteuid() == 0:
+        cmd = ["runuser", "-u", USER, "--", *cmd]
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout,
+                       env={**os.environ, "HOME": HOME, "MONO_DATA": DATA})
+    try:
+        return json.loads(r.stdout or "null")
+    except ValueError:
+        return {"error": (r.stderr or r.stdout).strip()[-400:]}
+
+
+def swarm_state(rid=""):
+    if rid:
+        return swarm_call("status", re.sub(r"[^\w-]", "", rid)[:40])
+    return {"runs": swarm_call("status") or []}
+
+
+def swarm_start_ui(body):
+    goal = str(body.get("goal", "")).strip()[:3000]
+    if not goal:
+        return {"msg": "give the swarm a job"}
+    r = swarm_call("start", goal)
+    return {"msg": f"Swarm started ({r.get('id')}). Workers run on your brain, then @verifier checks them." if isinstance(r, dict) and r.get("id") else f"could not start: {r}", "id": (r or {}).get("id") if isinstance(r, dict) else None}
 
 
 # ---- extension store (catalog built nightly by monolith-harness catalog)
@@ -2271,7 +2302,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 4.8">4.8</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 4.9">4.9</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2377,6 +2408,9 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=hh-perm style="flex-basis:100%;display:flex;gap:.9em;flex-wrap:wrap;margin-top:.3em"></div>
 <details style="flex-basis:100%;margin-top:.3em"><summary class=g style="cursor:pointer">Terminal commands that run without asking (one per line; a line matches that command and anything after it)</summary><textarea id=hh-cmds rows=6 style="width:100%;margin-top:.3em;font-family:ui-monospace,monospace"></textarea><button onclick="hhSaveCmds()">Save list</button></details>
 <div id=hh-wait style="flex-basis:100%;margin-top:.3em"></div></div>
+<div class=hchat id=hswarm style="margin-top:.5em;border-color:#58a6ff;background:rgba(88,166,255,.06);flex-wrap:wrap"><b style="color:#79c0ff">🐝 SWARM</b><span class=g>named workers run at the same time on your brain with Hands and the neural net, then @verifier checks them</span>
+<div style="flex-basis:100%;display:flex;gap:.5em;margin-top:.4em"><input id=sw-goal placeholder="Give the swarm a job, e.g. compare 3 marine VHF radios under $300 and save the best pick to memory" style="flex:1" onkeydown="if(event.key==='Enter')swGo()"><button onclick="swGo()">🐝 Start</button></div>
+<div id=sw-runs style="flex-basis:100%;margin-top:.4em"></div></div>
 <div class=hupd id=hupd><b id=hu-t>HARNESS UPDATES</b><span id=hu-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=hu-night style="flex:none;width:auto" onchange="huNight(this.checked)"> Update the harness every night</label>
 <button onclick="huCheck()">⟳ Check</button><button id=hu-go class=upgo style="display:none" onclick="huGo()">⬆ Update harness</button><div id=hu-list class=g style="flex-basis:100%"></div></div>
@@ -2455,7 +2489,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">4.8</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">4.9</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2560,6 +2594,15 @@ async function hhSaveCmds(){const l=document.getElementById('hh-cmds').value.spl
 async function hhOk(id,ok,always){toast(ok?'⏳ doing it…':'rejecting…');const r=await hhPost('/hands/approve',{id,ok,always:!!always});toast(r.msg);hhLoad()}
 function hhBadge(n){let b=document.getElementById('hh-badge');if(!b){b=document.createElement('div');b.id='hh-badge';b.style.cssText='position:fixed;left:14px;bottom:76px;z-index:9999;background:#f0b72f;color:#000;font-weight:700;padding:.45em .9em;border-radius:999px;cursor:pointer;box-shadow:0 2px 12px #0008;display:none';b.onclick=()=>{tab('harness');setTimeout(()=>{const h=document.getElementById('hhands');if(h)h.scrollIntoView({behavior:'smooth'})},400)};document.body.appendChild(b)}b.textContent='🖐 '+n+' waiting for your OK';b.style.display=n?'block':'none'}
 setTimeout(hhLoad,1500);setInterval(hhLoad,8000);
+var SWO=null;
+async function swLoad(){let d;try{d=await fetch('/swarm/state').then(r=>r.json())}catch(e){return}const el=document.getElementById('sw-runs');if(!el)return;const runs=(d&&d.runs)||[];
+el.innerHTML=runs.length?runs.map(r=>`<div style="padding:.4em 0;border-top:1px solid #ffffff14;cursor:pointer" onclick="swOpen('${jq(r.id)}')"><b>${esc(r.goal)}</b> <span class=g>${esc(r.created||'')} · ${esc(r.state)}</span><br><span class=g>${(r.workers||[]).map(esc).join(' · ')}</span><div id=sw-d-${r.id.replace(/[^\w-]/g,'')}></div></div>`).join(''):'<span class=g>No swarm runs yet.</span>';
+if(SWO)swOpen(SWO,true)}
+async function swOpen(id,keep){if(SWO===id&&!keep){SWO=null;swLoad();return}SWO=id;const r=await fetch('/swarm/state?id='+encodeURIComponent(id)).then(r=>r.json()).catch(()=>null);const box=document.getElementById('sw-d-'+id.replace(/[^\w-]/g,''));if(!r||!box)return;
+const ws=(r.workers||[]).concat(r.verifier?[r.verifier]:[]);
+box.innerHTML=ws.map(w=>`<div style="margin:.4em 0 0 .8em"><b>${w.name==='verifier'?'@verifier':esc(w.name)}</b> <span class=g>${esc(w.role)} · ${esc(w.state||'')} ${w.model?'· '+esc(w.model):''} · ${(w.steps||[]).length} tool calls</span>${w.report?`<div style="white-space:pre-wrap;font-size:.9em;margin-top:.2em">${esc(w.report.slice(0,3000))}</div>`:''}</div>`).join('')+(r.answer?`<div style="margin:.5em 0 0 .8em;padding:.5em;border:1px solid #3fb95066;border-radius:6px"><b style="color:#7ee787">FINAL ANSWER</b><div style="white-space:pre-wrap">${esc(r.answer)}</div></div>`:'')}
+async function swGo(){const g=document.getElementById('sw-goal');if(!g.value.trim())return;const r=await hhPost('/swarm/start',{goal:g.value.trim()});toast(r.msg);if(r.id){g.value='';SWO=r.id}setTimeout(swLoad,1500)}
+setTimeout(swLoad,2000);setInterval(swLoad,10000);
 async function hChat(which){if(HSTATE&&HSTATE.chat===which){toast('Already your chat app');return}
 const r=await fetch('/harness/chat',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify({which})}).then(r=>r.json());toast(r.msg);
 setTimeout(hLoad,1500);setTimeout(()=>{const fa=document.getElementById('f-ai');if(fa){fa.dataset.src=which==='dsh'?'/harness/open':'';}if(typeof go==='function')go()},4000)}
@@ -7503,6 +7546,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(cached("hands", 3, hands_state), default=str))
         if u.path == "/hands/info":
             return self.send(json.dumps(hands_info(), default=str))
+        if u.path == "/swarm/state":
+            return self.send(json.dumps(swarm_state(parse_qs(u.query).get("id", [""])[0]), default=str))
         if u.path == "/models/state":
             return self.send(json.dumps(models_state(), default=str))
         if u.path == "/models/library":
@@ -7606,6 +7651,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps({"msg": r.get("msg") or r.get("error") or "done"}))
         if u == "/models/act":
             return self.send(json.dumps(models_act(body)))
+        if u == "/swarm/start":
+            return self.send(json.dumps(swarm_start_ui(body)))
         if u in ("/hands/set", "/hands/approve", "/hands/do"):
             _TTL.pop("hands", None)
             return self.send(json.dumps({"/hands/set": hands_set, "/hands/approve": hands_approve, "/hands/do": hands_do}[u](body), default=str))

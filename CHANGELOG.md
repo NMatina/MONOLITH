@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.2 (2026-12-11)
+
+- Model downloads ride out a slow or flaky line by themselves: on a timeout or dropped connection they wait (10 s, growing to 2 minutes) and carry on from where the file stopped, up to 60 times, instead of stopping as "failed". (Gemma 4 and Inkling 2 Mini stopped overnight on read timeouts.)
+
 ## 5.1 (2026-12-11)
 
 - Read-only git runs without asking even when pointed at a repo (`git -C ~/code/x log`, `rev-list`, `shortlog`, `grep`, `reflog`...). Pushes, commits and resets still ask. (Found by the first real swarm run.)

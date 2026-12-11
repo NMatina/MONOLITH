@@ -18,7 +18,8 @@ one server that serves monolith-low ... monolith-ultra and loads/unloads them as
 Open WebUI and the agent see them in /v1/models; DSH gets them as the "MONOLITH" provider; the
 default model name (qwen4) always points at the strongest slot that holds a model.
 """
-import json, os, re, shutil, signal, struct, subprocess, sys, time, urllib.parse, urllib.request
+import json, os, re, shutil, signal, struct, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+from http.client import HTTPException
 
 HOME = os.environ.get("MONO_HOME") or os.path.expanduser("~")
 CFG_DIR = os.environ.get("MONOLITH_CONFIG_DIR", os.path.join(HOME, ".config", "monolith"))
@@ -539,7 +540,7 @@ def fetch(path):
     write_json(path, job)
     stop = {"now": False}
     signal.signal(signal.SIGTERM, lambda *a: stop.update(now=True))
-    t0, last, start = time.time(), 0, None
+    t0 = time.time()
     try:
         prev = 0  # bytes of the files already finished
         for f in job["files"]:
@@ -549,38 +550,62 @@ def fetch(path):
             if os.path.exists(out) and os.path.getsize(out) == f["size"]:
                 prev += f["size"]
                 continue
-            have = os.path.getsize(part) if os.path.exists(part) else 0
-            hdr = {"User-Agent": "monolith"}
-            if have:
-                hdr["Range"] = "bytes=%d-" % have
-            req = urllib.request.Request("%s/%s/resolve/main/%s" % (HF, job["repo"], urllib.parse.quote(f["path"])), headers=hdr)
-            with urllib.request.urlopen(req, timeout=60) as r, open(part, "ab" if have and r.status == 206 else "wb") as fh:
-                if r.status != 206:
-                    fh.truncate(0)
-                while not stop["now"]:
-                    chunk = r.read(4 << 20)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    if time.time() - last > 2:
-                        last = time.time()
-                        done = prev + fh.tell()
-                        if start is None:
-                            start = (done, last)
-                        job.update(done=done, rate=(done - start[0]) / max(1, last - start[1]), file=f["path"])
-                        write_json(path, job)
+            tries = 0
+            while True:  # slow or flaky line: keep going from where the .part file stopped
+                try:
+                    prev = _pull(job, path, f, part, prev, stop, t0)
+                    break
+                except (OSError, HTTPException) as e:
+                    if stop["now"] or isinstance(e, urllib.error.HTTPError) and e.code in (401, 403, 404):
+                        raise
+                    tries += 1
+                    if tries > 60:
+                        raise
+                    job.update(note="network hiccup (%s), retry %d in %ds" % (str(e)[:80], tries, min(120, 10 * tries)))
+                    write_json(path, job)
+                    for _ in range(min(120, 10 * tries)):
+                        if stop["now"]:
+                            break
+                        time.sleep(1)
             if stop["now"]:
                 job.update(state="cancelled")
                 write_json(path, job)
                 return
-            if f["size"] and os.path.getsize(part) != f["size"]:
-                raise OSError("%s stopped early; press Resume" % f["path"])
+            job.pop("note", None)
             os.replace(part, out)
             prev += f["size"]
         job.update(state="done", done=job["total"], finished=time.time())
     except Exception as e:
         job.update(state="failed", error=str(e))
     write_json(path, job)
+
+
+def _pull(job, path, f, part, prev, stop, t0):
+    """One file, from wherever its .part file got to. Raises on a network error so fetch() can retry."""
+    last, start = 0, None
+    have = os.path.getsize(part) if os.path.exists(part) else 0
+    hdr = {"User-Agent": "monolith"}
+    if have:
+        hdr["Range"] = "bytes=%d-" % have
+    req = urllib.request.Request("%s/%s/resolve/main/%s" % (HF, job["repo"], urllib.parse.quote(f["path"])), headers=hdr)
+    with urllib.request.urlopen(req, timeout=60) as r, open(part, "ab" if have and r.status == 206 else "wb") as fh:
+        if r.status != 206:
+            fh.truncate(0)
+        while not stop["now"]:
+            chunk = r.read(4 << 20)
+            if not chunk:
+                break
+            fh.write(chunk)
+            if time.time() - last > 2:
+                last = time.time()
+                done = prev + fh.tell()
+                if start is None:
+                    start = (done, last)
+                job.update(done=done, rate=(done - start[0]) / max(1, last - start[1]), file=f["path"])
+                write_json(path, job)
+    if not stop["now"] and f["size"] and os.path.getsize(part) != f["size"]:
+        raise OSError("%s stopped early" % f["path"])
+    return prev
 
 
 def jobs():

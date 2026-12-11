@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.4 (2026-12-10)
+
+- Runs the 4.3 Open WebUI hookup (it needs the new updater, which this release brings in).
+- Switching the chat app to Open WebUI re-links MONOLITH Hands to the MONOLITH models.
+
 ## 4.3 (2026-12-10)
 
 - **Open WebUI gets its hands back.** A new Open WebUI tool, MONOLITH Hands, gives the chat a terminal, your files and local git repos, private web search (SearXNG), web pages and the shared long-term memory, through the MONOLITH agent. It is installed and switched on for every MONOLITH model by the updater (`monolith-agent.py link`), so no key copying in Admin settings. Security and money commands still wait for your approval in the dashboard.

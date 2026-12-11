@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.8 (2026-12-11)
+
+- The resume timer switches itself on (the dashboard makes sure of it at start), so it works from the first update.
+
 ## 5.7 (2026-12-11)
 
 - **Reboots no longer stop your downloads or installs.** A new timer (`monolith-resume.timer`, 3 minutes after boot and every 15 minutes) carries on every download that stopped by itself, including `hf download` runs started from the terminal, and finishes add-on installs a reboot cut off. Downloads you paused yourself stay paused.

@@ -556,6 +556,8 @@ def fetch(path):
                     prev = _pull(job, path, f, part, prev, stop, t0)
                     break
                 except (OSError, HTTPException) as e:
+                    if isinstance(e, urllib.error.HTTPError) and e.code == 416 and _complete(job, f, part):
+                        break  # the .part already holds the whole file (the listed size was off)
                     if stop["now"] or isinstance(e, urllib.error.HTTPError) and e.code in (401, 403, 404):
                         raise
                     tries += 1
@@ -578,6 +580,21 @@ def fetch(path):
     except Exception as e:
         job.update(state="failed", error=str(e))
     write_json(path, job)
+
+
+def _complete(job, f, part):
+    """After "416 Range Not Satisfiable": is the .part file already the whole file, by the server's own size?"""
+    try:
+        req = urllib.request.Request("%s/%s/resolve/main/%s" % (HF, job["repo"], urllib.parse.quote(f["path"])),
+                                     headers={"User-Agent": "monolith"}, method="HEAD")
+        with urllib.request.urlopen(req, timeout=60) as r:
+            real = int(r.headers.get("Content-Length") or -1)
+        if real > 0 and os.path.exists(part) and os.path.getsize(part) == real:
+            f["size"] = real
+            return True
+    except (OSError, ValueError, HTTPException):
+        pass
+    return False
 
 
 def _pull(job, path, f, part, prev, stop, t0):

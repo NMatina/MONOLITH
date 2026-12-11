@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.3 (2026-12-11)
+
+- A download whose file is already complete no longer loops on "Range Not Satisfiable": MONOLITH asks the server for the real size and finishes the file. (Inkling 2 Mini's vision file was listed 0.6 MB bigger than it is.)
+
 ## 5.2 (2026-12-11)
 
 - Model downloads ride out a slow or flaky line by themselves: on a timeout or dropped connection they wait (10 s, growing to 2 minutes) and carry on from where the file stopped, up to 60 times, instead of stopping as "failed". (Gemma 4 and Inkling 2 Mini stopped overnight on read timeouts.)

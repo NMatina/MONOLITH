@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 6.0 · 2026-12-11"
-RELEASE = "6.0"
+VERSION = "MONOLITH 6.1 · 2026-12-12"
+RELEASE = "6.1"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -150,9 +150,12 @@ def harness_state():
     r = subprocess.run(["systemctl", "is-active", "monolith-harness"], stdout=subprocess.PIPE, text=True)
     st["service"] = r.stdout.strip() or "unknown"
     try:
-        st["harness_nightly"] = bool(json.load(open(os.path.join(DATA, "state", "update-settings.json"))).get("harness_nightly", True))
+        _us = json.load(open(os.path.join(DATA, "state", "update-settings.json")))
+        st["harness_nightly"] = bool(_us.get("harness_nightly", True))
+        st["webui_nightly"] = bool(_us.get("webui_nightly", True))
     except (OSError, ValueError):
         st["harness_nightly"] = True
+        st["webui_nightly"] = True
     hu = st.get("updates") or {}
     if time.time() - (hu.get("checked") or 0) > 6 * 3600 and time.time() - UPDATE_KICK.get("h", 0) > 900:
         UPDATE_KICK["h"] = time.time()   # look for harness updates on its own every 6 hours
@@ -348,7 +351,7 @@ def update_action(u, body):
             cur = json.load(open(path, encoding="utf-8"))
         except (OSError, ValueError):
             cur = {}
-        for k in ("nightly", "harness_nightly"):
+        for k in ("nightly", "harness_nightly", "webui_nightly"):
             if k in body:
                 cur[k] = bool(body[k])
         with open(path + ".tmp", "w", encoding="utf-8") as f:
@@ -2315,7 +2318,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 6.0">6.0</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 6.1">6.1</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2412,6 +2415,9 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <button onclick="window.open('/harness/open','_blank')">Open DSH ↗</button></div>
 <div class=hchat><b>CHAT APP</b><span class=g>the 🤖 MONOLITH tab shows one, the other is stopped:</span>
 <button id=hc-dsh onclick="hChat('dsh')">🐋 DeepSeek Harness</button><button id=hc-openwebui onclick="hChat('openwebui')">💬 Open WebUI</button><span class=g id=hc-note></span></div>
+<div class=hchat id=hwebui style="margin-top:.5em"><b>OPEN WEBUI UPDATES</b><span class=g id=wu-msg>…</span><span style="margin-left:auto"></span>
+<label class=g><input type=checkbox id=wu-night style="flex:none;width:auto" onchange="wuNight(this.checked)"> Update Open WebUI every night (backed up first, rolled back if the new one fails)</label>
+<button onclick="wuGo()">⬆ Update Open WebUI now</button></div>
 <div class=hchat id=haddons style="margin-top:.5em;border-color:#a371f7;background:rgba(163,113,247,.07)"><b style="color:#d2a8ff">ADD-ONS</b>
 <button id=ha-searxng onclick="haSet('searxng')" title="Private web search for the agent, Hermes and Open WebUI">🔎 Web search (SearXNG)</button>
 <button id=ha-hermes onclick="haSet('hermes')" title="Nous Research's agent: tools, memory, skills, on your own brain">⚕ Hermes agent</button>
@@ -2510,7 +2516,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">6.0</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">6.1</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2627,6 +2633,10 @@ box.innerHTML=ws.map(w=>`<div style="margin:.4em 0 0 .8em"><b>${w.name==='verifi
 async function swGo(){const g=document.getElementById('sw-goal');if(!g.value.trim())return;const r=await hhPost('/swarm/start',{goal:g.value.trim()});toast(r.msg);if(r.id){g.value='';SWO=r.id}setTimeout(swLoad,1500)}
 setTimeout(swLoad,2000);setInterval(swLoad,10000);
 async function stDraw(){const q=document.getElementById('st-q');const p=q.value.trim();if(!p)return;toast('🖌 drawing… (first picture loads the model, about a minute)');const r=await hhPost('/studio/draw',{prompt:p});toast(r.msg||'done');if(r.ok){q.value='';const f=document.getElementById('f-studio');if(f.dataset.on)f.src=f.src}}
+async function wuLoad(){try{const w=await fetch('/webui/state').then(r=>r.json());const e=document.getElementById('wu-msg');if(e)e.textContent=w.msg||(w.current?('Open WebUI '+w.current+(w.update?' · a newer version is out':'')):'');const c=document.getElementById('wu-night');if(c)c.checked=w.nightly!==false}catch(e){}}
+async function wuNight(on){await hhPost('/update/settings',{webui_nightly:on});toast(on?'Open WebUI updates itself every night':'Nightly Open WebUI updates off')}
+async function wuGo(){if(!confirm('Update Open WebUI now? Its data is backed up first and it restarts (a minute or two). If the new version fails, the old one comes back by itself.'))return;const r=await hhPost('/webui/update',{});toast(r.msg);setTimeout(wuLoad,5000)}
+setTimeout(wuLoad,2500);
 async function hChat(which){if(HSTATE&&HSTATE.chat===which){toast('Already your chat app');return}
 const r=await fetch('/harness/chat',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify({which})}).then(r=>r.json());toast(r.msg);
 setTimeout(hLoad,1500);setTimeout(()=>{const fa=document.getElementById('f-ai');if(fa){fa.dataset.src=which==='dsh'?'/harness/open':'';}if(typeof go==='function')go()},4000)}
@@ -7570,6 +7580,20 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(cached("hands", 3, hands_state), default=str))
         if u.path == "/hands/info":
             return self.send(json.dumps(hands_info(), default=str))
+        if u.path == "/webui/state":
+            def wst():
+                try:
+                    w = json.load(open(os.path.join(DATA, "state", "webui-update.json")))
+                except (OSError, ValueError):
+                    w = {}
+                try:
+                    w["nightly"] = bool(json.load(open(os.path.join(DATA, "state", "update-settings.json"))).get("webui_nightly", True))
+                except (OSError, ValueError):
+                    w["nightly"] = True
+                if subprocess.run(["systemctl", "is-active", "monolith-webui-update"], capture_output=True, text=True).stdout.strip() == "active":
+                    w["msg"] = "updating now…"
+                return w
+            return self.send(json.dumps(wst(), default=str))
         if u.path == "/swarm/state":
             return self.send(json.dumps(swarm_state(parse_qs(u.query).get("id", [""])[0]), default=str))
         if u.path == "/models/state":
@@ -7675,6 +7699,12 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps({"msg": r.get("msg") or r.get("error") or "done"}))
         if u == "/models/act":
             return self.send(json.dumps(models_act(body)))
+        if u == "/webui/update":
+            r = subprocess.run(["systemd-run", "--unit=monolith-webui-update", "--collect", "--quiet", "--setenv=MONO_USER=" + USER,
+                                "--setenv=MONO_HOME=" + HOME, os.path.join(PREFIX_DIR, "tools", "monolith-webui-update"), "apply"],
+                               capture_output=True, text=True, timeout=30)
+            return self.send(json.dumps({"msg": "Updating Open WebUI: backup first, then the new version (a few minutes)" if r.returncode == 0 else
+                                         "an Open WebUI update is already running" if "already" in r.stderr else "could not start: " + r.stderr[-200:]}))
         if u == "/studio/draw":
             return self.send(json.dumps(studio_draw(body)))
         if u == "/swarm/start":

@@ -1,0 +1,241 @@
+#!/usr/bin/python3 -I
+"""Keep Open WebUI up to date, safely.
+
+  monolith-webui-update check     is a newer Open WebUI image out? (JSON)
+  monolith-webui-update apply     update now: back up, pull, recreate with the same settings, check it, roll back if it fails
+  monolith-webui-update rollback  go back to the image and data from before the last update
+
+Root only (Docker). Runs every night with MONOLITH's own update when "Update Open WebUI every night" is on.
+Before an update it saves Open WebUI's whole data folder (chats, users, tools, settings) to ~/monolith-backups
+and keeps the old image, so a bad release is one command away from undone. Keeps the newest 3 backups.
+"""
+import glob, json, os, pwd, re, shlex, subprocess, sys, time, urllib.request
+
+CONF = "/etc/monolith/monolith.conf"
+
+
+def conf():
+    out = {}
+    try:
+        for line in open(CONF, encoding="utf-8"):
+            m = re.match(r'\s*([A-Z_][A-Z0-9_]*)=(.*)$', line)
+            if m:
+                out[m.group(1)] = m.group(2).strip().strip('"')
+    except OSError:
+        pass
+    return out
+
+
+C = conf()
+USER = os.environ.get("MONO_USER") or C.get("MONO_USER") or "root"
+UHOME = os.environ.get("MONO_HOME") or (pwd.getpwnam(USER).pw_dir if USER != "root" else "/root")
+DATA = C.get("MONO_DATA") or os.path.join(UHOME, "monolith")
+BACKUPS = os.path.join(UHOME, "monolith-backups")
+STATUS = os.path.join(DATA, "state", "webui-update.json")
+LOG = os.path.join(DATA, "logs", "webui-update.log")
+KEEP = 3
+
+
+def log(msg):
+    line = time.strftime("%Y-%m-%d %H:%M:%S ") + msg
+    print(line, flush=True)
+    try:
+        with open(LOG, "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def d(*args, check=True, timeout=1800, **kw):
+    r = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, **kw)
+    if check and r.returncode:
+        raise RuntimeError("docker %s: %s" % (args[0], (r.stderr or r.stdout).strip()[-400:]))
+    return r
+
+
+def container():
+    out = d("ps", "-a", "--format", "{{.Names}}\t{{.Image}}").stdout
+    for line in out.splitlines():
+        name, _, image = line.partition("\t")
+        if "open-webui" in image or name == "open-webui":
+            return name
+    return None
+
+
+def inspect(ref, kind="container"):
+    return json.loads(d(kind, "inspect", ref).stdout)[0]
+
+
+def version_of(name):
+    r = d("exec", name, "sh", "-c", "cat /app/package.json 2>/dev/null || cat /app/backend/package.json", check=False, timeout=30)
+    try:
+        return json.loads(r.stdout).get("version") or "?"
+    except ValueError:
+        return "?"
+
+
+def save(st):
+    os.makedirs(os.path.dirname(STATUS), exist_ok=True)
+    with open(STATUS, "w") as f:
+        json.dump(st, f, indent=1)
+
+
+def run_args(info, old_image_env):
+    """The `docker run` arguments that recreate this container exactly, on a new image."""
+    hc, cfg = info["HostConfig"], info["Config"]
+    a = ["-d", "--name", info["Name"].lstrip("/")]
+    if hc.get("NetworkMode") and hc["NetworkMode"] not in ("default", "bridge"):
+        a += ["--network", hc["NetworkMode"]]
+    for cport, binds in (hc.get("PortBindings") or {}).items():
+        for b in binds or []:
+            host = (b.get("HostIp") + ":" if b.get("HostIp") else "") + (b.get("HostPort") or "")
+            a += ["-p", "%s:%s" % (host, cport.split("/")[0]) if host else cport.split("/")[0]]
+    for m in info.get("Mounts") or []:
+        src = m.get("Name") if m.get("Type") == "volume" else m.get("Source")
+        a += ["-v", "%s:%s%s" % (src, m["Destination"], "" if m.get("RW", True) else ":ro")]
+    base = set(old_image_env or [])
+    for e in cfg.get("Env") or []:
+        if e not in base:  # only what was added on top of the image, so new image defaults win
+            a += ["-e", e]
+    rp = (hc.get("RestartPolicy") or {}).get("Name")
+    if rp and rp != "no":
+        a += ["--restart", rp]
+    for h in hc.get("ExtraHosts") or []:
+        a += ["--add-host", h]
+    if any("gpu" in json.dumps(x).lower() for x in hc.get("DeviceRequests") or []):
+        a += ["--gpus", "all"]
+    return a
+
+
+def healthy(port_hint, wait=240):
+    urls = ["http://127.0.0.1:%s/health" % p for p in port_hint] or ["http://127.0.0.1:8080/health"]
+    t0 = time.time()
+    while time.time() - t0 < wait:
+        for u in urls:
+            try:
+                with urllib.request.urlopen(u, timeout=5) as r:
+                    if r.status == 200:
+                        return True
+            except Exception:
+                pass
+        time.sleep(4)
+    return False
+
+
+def ports(info):
+    hc = info["HostConfig"]
+    out = [b.get("HostPort") for binds in (hc.get("PortBindings") or {}).values() for b in binds or [] if b.get("HostPort")]
+    if hc.get("NetworkMode") == "host":
+        port = next((e.split("=", 1)[1] for e in info["Config"].get("Env") or [] if e.startswith("PORT=")), "8080")
+        out.append(port)
+    return out or ["8080"]
+
+
+def check():
+    name = container()
+    if not name:
+        return {"state": "none", "msg": "Open WebUI is not installed"}
+    info = inspect(name)
+    ref = info["Config"]["Image"]
+    d("pull", ref, timeout=7200)
+    new_id = inspect(ref, "image")["Id"]
+    st = {"container": name, "image": ref, "current": version_of(name) if info["State"]["Running"] else "?",
+          "update": new_id != info["Image"], "checked": time.time()}
+    save(st)
+    return st
+
+
+def apply():
+    name = container()
+    if not name:
+        return {"msg": "Open WebUI is not installed"}
+    info = inspect(name)
+    ref, old_id = info["Config"]["Image"], info["Image"]
+    was_running = info["State"]["Running"]
+    old_ver = version_of(name) if was_running else "?"
+    log("checking %s (now %s)" % (ref, old_ver))
+    d("pull", ref, timeout=7200)
+    new_id = inspect(ref, "image")["Id"]
+    if new_id == old_id:
+        save({"container": name, "image": ref, "current": old_ver, "update": False, "checked": time.time(), "msg": "already the newest"})
+        return {"msg": "Open WebUI %s is already the newest" % old_ver}
+    stamp = time.strftime("%Y-%m-%d_%H%M")
+    os.makedirs(BACKUPS, exist_ok=True)
+    if was_running:  # a stopped database copies cleanly
+        d("stop", name, timeout=180)
+    tar = os.path.join(BACKUPS, "open-webui-data-%s-%s.tar" % (old_ver, stamp))
+    log("backing up Open WebUI's data to %s" % tar)
+    with open(tar, "wb") as f:
+        r = subprocess.run(["docker", "cp", "%s:/app/backend/data" % name, "-"], stdout=f, stderr=subprocess.PIPE, timeout=7200)
+    if r.returncode:
+        os.remove(tar)
+        if was_running:
+            d("start", name, check=False)
+        raise RuntimeError("backup failed, nothing changed: " + r.stderr.decode(errors="replace")[-300:])
+    old_tag = "monolith/open-webui-rollback:%s-%s" % (re.sub(r"[^\w.-]", "_", old_ver), stamp)
+    d("tag", old_id, old_tag)
+    old_env = inspect(old_id, "image")["Config"].get("Env") or []
+    args = run_args(info, old_env)
+    rec = os.path.join(BACKUPS, "open-webui-recreate-%s-%s.sh" % (old_ver, stamp))
+    with open(os.open(rec, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:  # it holds Open WebUI's settings
+        f.write("#!/bin/sh\n# put back Open WebUI %s exactly as it was\ndocker rm -f %s\ndocker run %s %s\n"
+                % (old_ver, shlex.quote(name), " ".join(shlex.quote(x) for x in args), old_tag))
+    d("rename", name, name + "-old")
+    try:
+        d("run", *args, ref)
+        if was_running and not healthy(ports(info)):
+            raise RuntimeError("the new version did not come up healthy")
+        if not was_running:
+            d("stop", name, timeout=180)
+    except Exception as e:
+        log("FAILED: %s; rolling back" % e)
+        d("rm", "-f", name, check=False)
+        d("rename", name + "-old", name, check=False)
+        if was_running:
+            d("start", name, check=False)
+        save({"container": name, "image": ref, "current": old_ver, "update": True, "checked": time.time(), "msg": "update failed, rolled back: %s" % e})
+        return {"msg": "Open WebUI update failed, so the old version is back: %s" % e}
+    d("rm", "-f", name + "-old", check=False)
+    new_ver = version_of(name) if was_running else "?"
+    for pattern in ("open-webui-data-*.tar", "open-webui-recreate-*.sh"):
+        for old in sorted(glob.glob(os.path.join(BACKUPS, pattern)), key=os.path.getmtime)[:-KEEP]:
+            os.remove(old)
+    imgs = d("images", "monolith/open-webui-rollback", "--format", "{{.Repository}}:{{.Tag}}", check=False).stdout.split()
+    for old in sorted(imgs)[:-KEEP]:
+        d("rmi", old, check=False)
+    d("image", "prune", "-f", check=False)
+    agent = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "agent", "monolith-agent.py")
+    if was_running and os.path.exists(agent):  # MONOLITH Hands stays on the MONOLITH models
+        subprocess.run(["python3", agent, "link"], capture_output=True, timeout=300,
+                       env=dict(os.environ, HOME=UHOME, MONO_DATA=DATA))
+    log("DONE: Open WebUI %s -> %s (backup %s, old image %s)" % (old_ver, new_ver, tar, old_tag))
+    save({"container": name, "image": ref, "current": new_ver, "previous": old_ver, "update": False, "checked": time.time(),
+          "msg": "updated %s -> %s" % (old_ver, new_ver), "rollback": old_tag})
+    return {"msg": "Open WebUI updated %s -> %s (backup kept in ~/monolith-backups)" % (old_ver, new_ver)}
+
+
+def rollback():
+    scripts = sorted(glob.glob(os.path.join(BACKUPS, "open-webui-recreate-*.sh")), key=os.path.getmtime)
+    if not scripts:
+        return {"msg": "nothing to roll back to"}
+    r = subprocess.run(["sh", scripts[-1]], capture_output=True, text=True, timeout=600)
+    log("rollback with %s: %s" % (scripts[-1], (r.stderr or r.stdout).strip()[-200:]))
+    return {"msg": "Open WebUI put back to the version before the last update (data tar in ~/monolith-backups if you need it)"}
+
+
+def main(a):
+    if os.geteuid() != 0:
+        sys.exit("run with sudo")
+    cmd = a[0] if a else "check"
+    try:
+        out = {"check": check, "apply": apply, "rollback": rollback}[cmd]()
+    except KeyError:
+        sys.exit(__doc__)
+    except Exception as e:
+        log("ERROR: %s" % e)
+        out = {"msg": "Open WebUI update stopped: %s" % e}
+    print(json.dumps(out, indent=1))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

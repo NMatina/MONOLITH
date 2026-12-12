@@ -259,7 +259,10 @@ case "${1:-check}" in
             || [ ! -f "$SETTINGS" ] || { log "nightly update is switched off"; exit 0; }
         apply
         if python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("harness_nightly", True) else 1)' "$SETTINGS" 2>/dev/null \
-            || [ ! -f "$SETTINGS" ]; then harness_update; fi ;;
+            || [ ! -f "$SETTINGS" ]; then harness_update; fi
+        # Open WebUI (5.x+): backed up, updated, checked, rolled back by itself if the new one fails
+        if [ -x "$PREFIX/tools/monolith-webui-update" ] && { python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("webui_nightly", True) else 1)' "$SETTINGS" 2>/dev/null \
+            || [ ! -f "$SETTINGS" ]; }; then MONO_USER="$MONO_USER" MONO_HOME="$MONO_HOME" "$PREFIX/tools/monolith-webui-update" apply >>"$LOG" 2>&1 || true; fi ;;
     harness) harness_update ;;
     *) echo "usage: monolith-update [check|apply|night|harness]"; exit 2 ;;
 esac

@@ -1,5 +1,9 @@
 # Changelog
 
+## 6.1 (2026-12-12)
+
+- **Open WebUI updates itself.** Every night with MONOLITH's own update (and from Harness > Open WebUI updates > ⬆ Update now): `tools/monolith-webui-update` pulls the newest image, stops Open WebUI, saves its whole data folder (chats, users, tools, settings) to `~/monolith-backups`, keeps the old image, recreates the container with exactly the same settings on the new image, waits for it to answer, and puts the old one back by itself if it does not. Keeps the newest 3 backups. `sudo monolith-webui-update rollback` goes back by hand. On by default; switch it off with the checkbox.
+
 ## 6.0 (2026-12-11)
 
 - Downloads started by an add-on install (Z-Image-Turbo after ComfyUI) or resumed by the resume timer keep running after that job ends. Before, systemd stopped them together with the job, and the picture model showed as cancelled at 0 GB.

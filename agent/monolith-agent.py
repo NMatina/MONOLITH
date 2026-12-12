@@ -607,9 +607,20 @@ def memory_boot():
     """The user's standing rules, to read at the start of a session and follow."""
     try:
         _, _, page = _get(MEMORY + "/boot", timeout=30)
-        return page[:12000]
+        page = page[:12000]
     except Exception as e:
         return "memory is not reachable (%s): run  sudo monolith-memory setup" % e
+    try:
+        page += "\n\nSKILLS (when a task matches one, skill_get it first and follow it):\n" + skill_list()
+        waiting = [c for c in _jload(CANDS, {}).values() if c.get("status") in ("pending", "approved")]
+        for c in waiting[:3]:
+            page += ("\n\nSKILL SUGGESTION %s (%s): done %d times: %s. %s"
+                     % (c["id"], c["status"], c.get("count", 0), _human_pattern(c["pattern"]),
+                        "The user said yes in the dashboard: make it now (skill_answer with yes gives the steps)." if c["status"] == "approved"
+                        else "Ask the user: should I make a skill for it? then skill_answer."))
+    except Exception:
+        pass
+    return page
 
 
 def hands_rules():
@@ -893,6 +904,370 @@ def agenda_done(slug):
     return _mem("POST", "/agenda/done", {"slug": slug})
 
 
+# ---------- skills: the neural net's procedural memory (Agent Skills standard, agentskills.io) ----------
+# A skill = a folder with SKILL.md (name + description up front, steps below), read by every harness, and a neuron of
+# kind "skill" in the neural net wired to the Skill library hub. Hands logs what agents DO; when the same action or the
+# same run of actions happens 3 times, the agent is told to ask the user "should I make a skill?".
+import hashlib
+
+SKILL_HOMES = [".agents/skills", ".dsh/skills", ".hermes/skills", ".claude/skills"]
+BUILTIN_SKILLS = ("monolith-memory", "monolith-hands", "monolith-swarm", "how-to-make-a-skill")
+ACTIONS = f"{STATE}/actions.jsonl"
+CANDS = f"{STATE}/skill-candidates.json"
+SKILL_SYNC = f"{STATE}/skill-sync.json"
+REPEAT = 3          # times before asking
+GAP = 1800          # seconds of quiet that end one occasion
+PROC = "%d-%d" % (os.getpid(), int(time.time()))
+NOT_LOGGED = {"memory_boot", "memory_search", "memory_remember", "memory_edit", "memory_forget", "agenda", "agenda_add", "agenda_done",
+              "brain_recall", "brain_neuron", "brain_overview", "brain_write", "brain_link", "brain_reinforce", "brain_cofire",
+              "check_approval", "hands_rules", "monolith_info", "picture_models", "swarm_roles", "swarm_status",
+              "browser_look", "browser_screenshot", "browser_scroll", "browser_tabs",
+              "skill_list", "skill_get", "skill_save", "skill_suggestions", "skill_answer"}
+DOING = {"run_command", "write_file", "edit_file", "move_path", "copy_path", "make_folder", "delete_path", "browser_open",
+         "browser_click", "browser_type", "browser_key", "fetch_url", "web_search", "draw_image", "blender_run", "swarm_start", "monolith_do"}
+QUIET_CMDS = {"ls", "cat", "pwd", "echo", "head", "tail", "grep", "find", "df", "du", "free", "whoami", "date", "which", "ps", "wc",
+              "true", "cd", "file", "stat", "uptime", "id", "env", "printenv", "history", "clear"}
+STOP = {"the", "a", "an", "of", "for", "to", "in", "on", "and", "or", "how", "what", "is", "best", "with", "my", "near", "vs"}
+
+
+def _words(t, n):
+    return [w for w in re.findall(r"[a-z0-9]+", str(t).lower()) if w not in STOP and len(w) > 1][:n]
+
+
+def _sig(tool, a):
+    """The shape of an action, so similar actions match: 'run:git pull', 'browser_open:sdfish.com', 'edit_file:monolith/*.py'."""
+    a = a or {}
+    if tool == "run_command":
+        w = str(a.get("command", "")).split()
+        while w and (w[0] in ("sudo", "env", "nohup", "time", "nice") or re.match(r"^\w+=", w[0])):
+            w = w[1:]
+        if not w:
+            return ""
+        head = os.path.basename(w[0])
+        sub = next((x for x in w[1:3] if re.match(r"^[a-z][a-z0-9_-]*$", x)), "")
+        return ("run:%s %s" % (head, sub)).strip()
+    if tool in ("browser_open", "fetch_url"):
+        return "%s:%s" % (tool, re.sub(r"^www\.", "", urllib.parse.urlparse(str(a.get("url", ""))).netloc or "?"))
+    if tool in ("write_file", "edit_file", "move_path", "copy_path", "make_folder", "delete_path"):
+        pth = str(a.get("path") or a.get("src") or "")
+        ext = os.path.splitext(pth)[1]
+        return "%s:%s/*%s" % (tool, os.path.basename(os.path.dirname(pth.rstrip("/"))) or "~", ext)
+    if tool == "web_search":
+        w = sorted(_words(a.get("query", ""), 8), key=lambda x: (-len(x), x))
+        return "web_search:" + (w[0] if w else "")  # the main subject word: "tide chart Ensenada" ~ "Ensenada tide"
+    if tool == "swarm_start":
+        return "swarm_start:" + " ".join(_words(a.get("goal", ""), 3))
+    if tool == "draw_image":
+        return "draw_image:" + (a.get("recipe") or "default")
+    if tool == "monolith_do":
+        return "monolith_do:%s %s" % (a.get("action", ""), a.get("value", ""))
+    if tool == "browser_click":
+        return "browser_click:" + " ".join(_words(a.get("text", ""), 3))
+    return tool
+
+
+def _brief(a):
+    a = {k: v for k, v in (a or {}).items() if k not in ("content", "script", "new", "old")}
+    return json.dumps(a)[:240]
+
+
+def _jload(path, default):
+    try:
+        return json.load(open(path))
+    except (OSError, ValueError):
+        return default
+
+
+def _jsave(path, obj):
+    tmp = path + ".tmp%d" % os.getpid()
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=1)
+    os.replace(tmp, path)
+
+
+def log_action(tool, args):
+    """Append one action to the shared log; returns a note for the agent when a pattern just hit 3 times."""
+    if tool in NOT_LOGGED or tool not in TOOLS:
+        return ""
+    sig = _sig(tool, args)
+    if not sig:
+        return ""
+    try:
+        with open(ACTIONS, "a") as f:
+            f.write(json.dumps({"t": int(time.time()), "p": PROC, "tool": tool, "sig": sig, "args": _brief(args)}) + "\n")
+        if os.path.getsize(ACTIONS) > 3_000_000:
+            lines = open(ACTIONS).readlines()[-6000:]
+            open(ACTIONS, "w").writelines(lines)
+        return skill_detect(announce=True)
+    except Exception:
+        return ""
+
+
+def _occasions(events):
+    occ, last = [], {}
+    for e in events:
+        k = e.get("p")
+        if k not in last or e["t"] - last[k][0] > GAP:
+            occ.append([])
+            last[k] = [e["t"], len(occ) - 1]
+        else:
+            last[k][0] = e["t"]
+        occ[last[k][1]].append(e)
+    return occ
+
+
+def _is_doing(sig):
+    tool = sig.split(":")[0]
+    if sig.startswith("run:"):
+        return sig[4:].split()[0] not in QUIET_CMDS
+    return tool in DOING
+
+
+def _patterns(events):
+    """Count actions and runs of 2-4 actions that repeat. Single actions count once per occasion (a loop in one sitting is not
+    a habit); runs count every time they happen."""
+    single, runs, examples = {}, {}, {}
+    for occ in _occasions(events):
+        seq, ev = [], []
+        for e in occ:
+            if not seq or seq[-1] != e["sig"]:
+                seq.append(e["sig"])
+                ev.append(e)
+        seen = set()
+        for i, sg in enumerate(seq):
+            if _is_doing(sg) and sg not in seen and (sg.startswith("run:") or ":" in sg):
+                seen.add(sg)
+                single[(sg,)] = single.get((sg,), 0) + 1
+                examples.setdefault((sg,), []).append(ev[i]["args"])
+        for n in (2, 3, 4):
+            i = 0
+            used = {}
+            while i + n <= len(seq):
+                pat = tuple(seq[i:i + n])
+                if len(set(pat)) == n and any(_is_doing(x) for x in pat) and used.get(pat, -1) <= i:
+                    runs[pat] = runs.get(pat, 0) + 1
+                    examples.setdefault(pat, []).append(" > ".join(x["args"][:80] for x in ev[i:i + n]))
+                    used[pat] = i + n
+                i += 1
+    counts = {**single, **runs}
+    hits = {p: c for p, c in counts.items() if c >= REPEAT}
+    # keep the longest: drop a pattern inside a longer one that repeats as often
+    keep = {}
+    for p, c in hits.items():
+        if any(len(q) > len(p) and c2 >= c and any(q[j:j + len(p)] == p for j in range(len(q) - len(p) + 1)) for q, c2 in hits.items()):
+            continue
+        keep[p] = c
+    return keep, examples
+
+
+def _skill_patterns():
+    pats = set()
+    for s in _skill_files().values():
+        if s.get("pattern"):
+            pats.add(s["pattern"])
+    return pats
+
+
+def skill_detect(announce=False):
+    try:
+        events = [json.loads(x) for x in open(ACTIONS).readlines()[-4000:]]
+    except (OSError, ValueError):
+        return ""
+    found, examples = _patterns(events)
+    cands = _jload(CANDS, {})
+    covered = _skill_patterns()
+    note = []
+    for pat, count in sorted(found.items(), key=lambda x: (-len(x[0]), -x[1])):
+        text = " > ".join(pat)
+        cid = hashlib.sha1(text.encode()).hexdigest()[:8]
+        c = cands.get(cid) or {"id": cid, "pattern": text, "status": "new", "first": int(time.time())}
+        c.update(count=count, last=int(time.time()), examples=examples.get(pat, [])[-3:])
+        if text in covered:
+            c["status"] = "made"
+        if c["status"] == "snoozed" and count >= c.get("snoozed_at", 0) + REPEAT:
+            c["status"] = "new"
+        if c["status"] == "new":
+            c["status"] = "pending"
+            if announce:
+                note.append(c)
+        cands[cid] = c
+    _jsave(CANDS, cands)
+    if not note:
+        return ""
+    c = note[0]
+    return ("\n\n[MONOLITH skills] This is the %dth time this has been done: %s\nAsk the user now, in one line: "
+            "\"I've done this %d times - should I make a skill for it?\" Then call skill_answer {\"id\": \"%s\", \"answer\": "
+            "\"yes\" | \"not now\" | \"never\"}. On yes, skill_answer tells you how to write it."
+            % (c["count"], _human_pattern(c["pattern"]), c["count"], c["id"]))
+
+
+def _human_pattern(p):
+    return " then ".join(x.replace("run:", "run `").replace(":", " ") + ("`" if x.startswith("run:") else "") for x in p.split(" > "))
+
+
+def _front(text):
+    """name, description, version and MONOLITH pattern from a SKILL.md's frontmatter."""
+    out = {}
+    m = re.match(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", text, re.S)
+    if not m:
+        return out, text
+    for line in m.group(1).splitlines():
+        mm = re.match(r"^\s*([A-Za-z_-]+):\s*(.*)$", line)
+        if mm:
+            k, v = mm.group(1).lower(), mm.group(2).strip().strip('"').strip("'")
+            if k in ("name", "description", "version", "monolith-pattern") and v:
+                out[k] = v
+    return out, m.group(2)
+
+
+def _skill_files():
+    """Every skill on this computer, by name (first home wins): {name: {description, version, path, pattern, mtime}}."""
+    seen = {}
+    for d in SKILL_HOMES:
+        root = os.path.join(HOME, d)
+        for f in sorted(glob.glob(os.path.join(root, "*", "SKILL.md"))):
+            name = os.path.basename(os.path.dirname(f))
+            if name in seen:
+                seen[name]["homes"].append(d)
+                continue
+            try:
+                fm, _ = _front(open(f, encoding="utf-8", errors="replace").read(20000))
+            except OSError:
+                continue
+            seen[name] = {"name": fm.get("name") or name, "description": fm.get("description", ""), "version": fm.get("version", ""),
+                          "pattern": fm.get("monolith-pattern", ""), "path": f, "mtime": int(os.path.getmtime(f)), "homes": [d]}
+    return seen
+
+
+def _sync_skills(limit=8):
+    """Mirror skill files into the neural net (kind skill, wired to the Skill library), including ones Hermes or the user made."""
+    state = _jload(SKILL_SYNC, {})
+    done = 0
+    for name, s in _skill_files().items():
+        if state.get(name) == s["mtime"] or done >= limit:
+            continue
+        try:
+            body = open(s["path"], encoding="utf-8", errors="replace").read(60000)
+        except OSError:
+            continue
+        r = _mem("POST", "/skill", {"name": name, "description": s["description"], "body": body, "version": s["version"]})
+        if r.startswith("{"):
+            state[name] = s["mtime"]
+            done += 1
+    if done:
+        _jsave(SKILL_SYNC, state)
+    return done
+
+
+def skill_list():
+    """Every skill the agents here know (name and when to use it). Load the full steps with skill_get before doing a task that matches."""
+    try:
+        _sync_skills()
+    except Exception:
+        pass
+    sk = _skill_files()
+    if not sk:
+        return "no skills yet"
+    return "\n".join("- %s (v%s): %s" % (n, s["version"] or "1.0", s["description"][:300]) for n, s in sorted(sk.items()))
+
+
+def skill_get(name):
+    """Open one skill: its full SKILL.md (follow it) and the names of any extra files in its folder (read them only if needed)."""
+    s = _skill_files().get(str(name).strip())
+    if not s:
+        return "no skill %r. skill_list shows them all" % name
+    folder = os.path.dirname(s["path"])
+    extra = [os.path.relpath(f, folder) for f in glob.glob(os.path.join(folder, "**", "*"), recursive=True)
+             if os.path.isfile(f) and not f.endswith("SKILL.md")][:40]
+    _mem("POST", "/skill/used", {"name": s["name"]})
+    out = open(s["path"], encoding="utf-8", errors="replace").read(40000)
+    if extra:
+        out += "\n\n(other files in %s: %s)" % (folder, ", ".join(extra))
+    return out
+
+
+def _bump_version(v):
+    try:
+        return "%.1f" % (float(v) + 0.1)
+    except (TypeError, ValueError):
+        return "1.0"
+
+
+def skill_save(name, description, instructions, pattern_id=""):
+    """Make a skill, or improve one (same name: its version goes up by .1). name: lowercase-with-dashes. description: what it does
+    AND when to use it (the trigger words). instructions: the steps in Markdown. Follow the how-to-make-a-skill skill first."""
+    name, description, instructions = str(name).strip().lower(), " ".join(str(description).split()), str(instructions).strip()
+    if not re.match(r"^[a-z0-9]+(-[a-z0-9]+)*$", name) or len(name) > 64:
+        return "name must be lowercase letters, numbers and single dashes, at most 64 characters (like fix-wifi-drops)"
+    if name in BUILTIN_SKILLS:
+        return "%s is built into MONOLITH; pick another name" % name
+    if not description or len(description) > 1024 or "<" in description or ">" in description:
+        return "description: 1 to 1024 characters, no < or >, saying what it does and when to use it"
+    if len(instructions) < 40:
+        return "instructions are too short: write the steps"
+    if re.search(r"(api[_-]?key|password|secret|token)\s*[:=]\s*\S{8,}", instructions, re.I):
+        return "the instructions seem to contain a secret; skills must never hold keys or passwords"
+    cur = _skill_files().get(name)
+    version = _bump_version(cur["version"]) if cur else "1.0"
+    cands = _jload(CANDS, {})
+    pattern = (cands.get(pattern_id) or {}).get("pattern", "") or (cur or {}).get("pattern", "")
+    body = instructions
+    if not body.lstrip().startswith("#"):
+        body = "# %s\n\n%s" % (name.replace("-", " ").capitalize(), body)
+    text = ("---\nname: %s\ndescription: %s\nmetadata:\n  version: \"%s\"\n  made-by: monolith\n  updated: \"%s\"\n%s---\n\n%s\n"
+            % (name, json.dumps(description)[1:-1].replace('\\"', '"'), version, time.strftime("%Y-%m-%d"),
+               ("  monolith-pattern: \"%s\"\n" % pattern.replace('"', "'")) if pattern else "", body))
+    homes = []
+    for d in SKILL_HOMES:
+        if d != ".agents/skills" and not os.path.isdir(os.path.join(HOME, d.split("/")[0])):
+            continue
+        folder = os.path.join(HOME, d, name)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write(text)
+        homes.append("~/" + d)
+    net = _mem("POST", "/skill", {"name": name, "description": description, "body": text, "version": version, "pattern": pattern})
+    st = _jload(SKILL_SYNC, {})
+    st[name] = int(os.path.getmtime(os.path.join(HOME, ".agents/skills", name, "SKILL.md")))
+    _jsave(SKILL_SYNC, st)
+    if pattern_id and pattern_id in cands:
+        cands[pattern_id]["status"] = "made"
+        cands[pattern_id]["skill"] = name
+        _jsave(CANDS, cands)
+    return "skill %s v%s saved for every harness (%s) and in the neural net: %s" % (name, version, ", ".join(homes), net[:300])
+
+
+def skill_suggestions():
+    """Repeated actions that could become skills (waiting for the user's answer), and skills already made from them."""
+    skill_detect()
+    c = _jload(CANDS, {})
+    return json.dumps(sorted([v for v in c.values() if v.get("status") in ("pending", "approved", "snoozed")],
+                             key=lambda v: -v.get("count", 0)), indent=1)[:12000]
+
+
+def skill_answer(id, answer):
+    """The user's answer to "should I make a skill?": yes, not now, or never."""
+    cands = _jload(CANDS, {})
+    c = cands.get(str(id).strip())
+    if not c:
+        return "no suggestion %r (skill_suggestions lists them)" % id
+    a = str(answer).strip().lower()
+    if a.startswith("y") or a in ("ok", "sure", "approved", "make it"):
+        c["status"] = "approved"
+        msg = ("Approved. Now: 1) skill_get how-to-make-a-skill and follow it. 2) Write the skill from what was done (examples below), "
+               "making the steps general enough for the next time. 3) skill_save with pattern_id \"%s\". Then tell the user its name.\n"
+               "Repeated: %s\nExamples:\n%s" % (c["id"], _human_pattern(c["pattern"]), "\n".join("- " + x for x in c.get("examples", []))))
+    elif a.startswith("nev") or a in ("no never", "don't ask"):
+        c["status"] = "never"
+        msg = "OK, never asking about that one again."
+    else:
+        c["status"] = "snoozed"
+        c["snoozed_at"] = c.get("count", 0)
+        msg = "OK, not now. MONOLITH asks again only after %d more times." % REPEAT
+    _jsave(CANDS, cands)
+    return msg
+
+
 BASE_PROMPT_FILES = [os.path.expanduser("~/.config/monolith/base-prompt.md"),
                      os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "prompts", "base.md")]
 
@@ -921,6 +1296,14 @@ TOOLS = {
                                 "about": (S, "comma-separated neuron slugs it concerns")}, ["title"]),
     "agenda": (agenda, {"days": (I, "how far ahead, default 60")}, []),
     "agenda_done": (agenda_done, {"slug": (S, "the item's slug from agenda")}, ["slug"]),
+    # skills: procedures every agent can reuse (files in ~/.agents/skills and neurons of kind skill)
+    "skill_list": (skill_list, {}, []),
+    "skill_get": (skill_get, {"name": (S, "skill name from skill_list")}, ["name"]),
+    "skill_save": (skill_save, {"name": (S, "lowercase-with-dashes"), "description": (S, "what it does and when to use it"),
+                                "instructions": (S, "the steps, Markdown"), "pattern_id": (S, "suggestion id, if it came from one")},
+                   ["name", "description", "instructions"]),
+    "skill_suggestions": (skill_suggestions, {}, []),
+    "skill_answer": (skill_answer, {"id": (S, "suggestion id"), "answer": (S, "yes, not now, or never")}, ["id", "answer"]),
     "memory_edit": (memory_edit, {"id": (S, "fact id"), "fact": (S, "corrected fact"), "details": (S, "more detail"), "importance": (I, "1 to 5")}, ["id"]),
     "memory_forget": (memory_forget, {"id": (S, "fact id")}, ["id"]),
     "brain_recall": (brain_recall, {"query": (S, "what you are thinking about")}, ["query"]),
@@ -1020,9 +1403,12 @@ def call(name, args):
     fn, props, _ = TOOLS[name]
     kw = {k: v for k, v in (args or {}).items() if k in props and v is not None and v != ""}
     try:
-        return str(fn(**kw))
+        out = str(fn(**kw))
     except Exception as e:
         return f"ERROR in {name}: {type(e).__name__}: {e}"
+    if not out.startswith(("ERROR", "HELD", "refused")):
+        out += log_action(name, kw)
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1066,7 +1452,8 @@ MCP_INSTRUCTIONS = ("MONOLITH Hands: this computer's terminal, every file, a rea
                     "(the neural net, shared with every other model), plus MONOLITH's tabs, music, visualizers and offline library. "
                     "Call memory_boot at the start; brain_recall before answering about the user (it follows the synapses); "
                     "memory_remember / brain_write for what they state; brain_link and brain_cofire to wire related neurons; "
-                    "brain_reinforce what proved right or wrong. Anything held for approval: tell the user it waits in the MONOLITH "
+                    "brain_reinforce what proved right or wrong. When a task matches a skill (memory_boot lists them), skill_get it first; "
+                    "when MONOLITH says something was done 3 times, ask the user whether to make it a skill. Anything held for approval: tell the user it waits in the MONOLITH "
                     "dashboard (Harness > Hands), then check_approval.")
 
 
@@ -1282,6 +1669,8 @@ def main():
             args = json.loads(a[2]) if len(a) > 2 else {}
         except ValueError:
             sys.exit("the second argument must be JSON, like '{\"path\": \"~\"}'")
+        global PROC
+        PROC = "cli-%d" % os.getppid()  # calls from one shell session count as one sitting
         print(call(a[1], args))
     elif a[0] == "tools":
         for n, (fn, props, req) in TOOLS.items():

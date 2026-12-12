@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.0 (2026-12-12)
+
+- SKILLS: a new category of the neural net. Every skill is a neuron of kind "skill" wired (part_of) to a "Skill library" hub, and a standard SKILL.md (the open Agent Skills format) in ~/.agents/skills, copied to DSH, Hermes and Claude Code. Skills made by Hermes or by hand are mirrored into the net too.
+- AUTO SKILL CREATOR: Hands logs what agents do. When the same action (on 3 separate occasions) or the same run of 2-4 actions happens 3 times, the agent is told to ask "I've done this 3 times now - should I make a skill for it?". Yes / Not now / Never, from the chat (skill_answer) or the dashboard's new 🧩 SKILLS panel. Similar actions match: same command and subcommand, same website, same folder and file type, same search subject.
+- The first skill: how-to-make-a-skill (when to make one, naming, writing a description that triggers, steps with expected output and fixes, saving, wiring it in the net, improving it after use). Built from how Hermes Agent, Voyager and the Agent Skills spec do it.
+- New Hands tools: skill_list, skill_get, skill_save (same name = improved, version +.1), skill_suggestions, skill_answer. memory_boot now lists every skill and any waiting suggestion.
+- Base prompt: a SKILLS section (use a matching skill first, ask after 3 repeats, fix skills that were wrong).
+
 ## 6.9 (2026-12-12)
 
 - The base prompt now tells every agent exactly HOW to save to the neural net on Supabase, step by step with real examples: look first (brain_recall), make a neuron for a person / place / thing / project (brain_write, with kind and weight), save single facts (memory_remember), update what changed, wire it (brain_link with a type and weight), cofire and reinforce, put dates on the agenda (agenda_add with the exact date format), and the terminal fallback (monolith-hands call) for harnesses without the tools.

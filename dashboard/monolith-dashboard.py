@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 6.9 · 2026-12-12"
-RELEASE = "6.9"
+VERSION = "MONOLITH 7.0 · 2026-12-12"
+RELEASE = "7.0"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -503,6 +503,47 @@ def hands_approve(body):
             hands_set({"allow_commands": list(dict.fromkeys((p.get("allow_commands") or []) + [first]))})
             out += f"\n(from now on '{first}' runs without asking)"
     return {"msg": ("Approved. " if ok else "Rejected. ") + str(out)[:400]}
+
+
+def _agent_as_user(tool, args):
+    cmd = ["python3", os.path.join(PREFIX_DIR, "agent", "monolith-agent.py"), "call", tool, json.dumps(args)]
+    if os.geteuid() == 0:
+        cmd = ["runuser", "-u", USER, "--", "env", f"HOME={HOME}", f"MONO_DATA={DATA}", *cmd]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout.strip()
+    except Exception as e:
+        return f"could not run Hands: {e}"
+
+
+def skills_state():
+    out, seen = [], set()
+    for d in (".agents/skills", ".dsh/skills", ".hermes/skills", ".claude/skills"):
+        for f in sorted(glob.glob(os.path.join(HOME, d, "*", "SKILL.md"))):
+            name = os.path.basename(os.path.dirname(f))
+            if name in seen:
+                continue
+            seen.add(name)
+            try:
+                head = open(f, encoding="utf-8", errors="replace").read(6000)
+            except OSError:
+                continue
+            g = lambda k: (re.search(r"^\s*%s:\s*(.+)$" % k, head, re.M) or [None, ""])[1].strip().strip('"')
+            out.append({"name": name, "description": g("description")[:400], "version": g("version") or "1.0", "home": d,
+                        "builtin": name in ("monolith-memory", "monolith-hands", "monolith-swarm", "how-to-make-a-skill")})
+    try:
+        cands = json.load(open(os.path.join(DATA, "state", "agent", "skill-candidates.json")))
+    except (OSError, ValueError):
+        cands = {}
+    sugg = sorted([c for c in cands.values() if c.get("status") in ("pending", "approved")], key=lambda c: -c.get("count", 0))
+    return {"skills": out, "suggestions": sugg[:20]}
+
+
+def skills_answer(body):
+    cid, ans = str(body.get("id", ""))[:12], str(body.get("answer", ""))[:12]
+    r = _agent_as_user("skill_answer", {"id": cid, "answer": ans})
+    if ans.startswith("y"):
+        r = "Approved: the next agent session makes this skill (memory_boot tells it). Or say 'make that skill' in any chat."
+    return {"msg": r.splitlines()[0][:300] if r else "done"}
 
 
 def hands_info():
@@ -2360,7 +2401,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 6.9">6.9</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 7.0">7.0</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2477,6 +2518,8 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div class=hchat id=hprompt style="margin-top:.5em;border-color:#d29922;background:rgba(210,153,34,.06);flex-wrap:wrap"><b style="color:#e3b341">📜 BASE PROMPT</b><span class=g id=bp-note>what every model and harness on MONOLITH is told first (Open WebUI, DSH, Hermes, the agent, the swarm)</span>
 <textarea id=bp-text rows=10 style="flex-basis:100%;width:100%;margin-top:.4em;font-family:ui-monospace,monospace;font-size:.85em"></textarea>
 <div style="flex-basis:100%;display:flex;gap:.5em;margin-top:.3em"><button onclick="bpSave()">💾 Save and apply everywhere</button><button onclick="bpReset()">↺ Back to MONOLITH's</button></div></div>
+<div class=hchat id=hskills style="margin-top:.5em;border-color:#a371f7;background:rgba(163,113,247,.06);flex-wrap:wrap"><b style="color:#d2a8ff">🧩 SKILLS</b><span class=g id=sk-note>saved procedures every model and harness can reuse (neural net kind "skill" + ~/.agents/skills). After the same action happens 3 times, MONOLITH asks: make it a skill?</span>
+<div id=sk-sugg style="flex-basis:100%;margin-top:.3em"></div><div id=sk-list style="flex-basis:100%;margin-top:.3em;font-size:.88em"></div></div>
 <div class=hchat id=hswarm style="margin-top:.5em;border-color:#58a6ff;background:rgba(88,166,255,.06);flex-wrap:wrap"><b style="color:#79c0ff">🐝 SWARM</b><span class=g>named workers run at the same time on your brain with Hands and the neural net, then @verifier checks them</span>
 <div style="flex-basis:100%;display:flex;gap:.5em;margin-top:.4em"><input id=sw-goal placeholder="Give the swarm a job, e.g. compare 3 marine VHF radios under $300 and save the best pick to memory" style="flex:1" onkeydown="if(event.key==='Enter')swGo()"><button onclick="swGo()">🐝 Start</button></div>
 <div id=sw-runs style="flex-basis:100%;margin-top:.4em"></div></div>
@@ -2563,7 +2606,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">6.9</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">7.0</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2687,6 +2730,11 @@ const l=document.getElementById('wu-list');if(l)l.innerHTML=Object.entries(w.res
 async function wuSet(k,on){await hhPost('/update/settings',{[k]:on});toast(on?'on':'off')}
 async function wuGo(){if(!confirm('Update everything now? Open WebUI and the brain restart along the way (each is backed up and rolled back by itself if the new version fails). Takes a while.'))return;const r=await hhPost('/update/everything',{});toast(r.msg);setTimeout(wuLoad,5000)}
 setTimeout(wuLoad,2500);
+async function skLoad(){try{const r=await fetch('/skills/state').then(r=>r.json());
+const sg=document.getElementById('sk-sugg');if(sg)sg.innerHTML=(r.suggestions||[]).map(c=>`<div style="padding:.35em .5em;margin:.2em 0;border:1px solid #a371f7;border-radius:6px"><b>Make a skill?</b> done ${c.count} times: <code>${esc(c.pattern)}</code> ${c.status==='approved'?'<span class=g>(approved, the next agent session makes it)</span>':`<button onclick="skAns('${c.id}','yes')">✅ Make it</button><button onclick="skAns('${c.id}','not now')">Not now</button><button onclick="skAns('${c.id}','never')">Never</button>`}</div>`).join('');
+const l=document.getElementById('sk-list');if(l)l.innerHTML=(r.skills||[]).map(k=>`<div><b>${esc(k.name)}</b> <span class=g>v${esc(k.version)}${k.builtin?' · built in':''}</span> ${esc(k.description)}</div>`).join('')||'<span class=g>no skills yet</span>'}catch(e){}}
+async function skAns(id,answer){const r=await hhPost('/skills/answer',{id,answer});toast(r.msg);skLoad()}
+setTimeout(skLoad,2700);setInterval(skLoad,60000);
 async function bpLoad(){try{const r=await fetch('/prompt/state').then(r=>r.json());const t=document.getElementById('bp-text');if(t&&document.activeElement!==t)t.value=r.text||'';const n=document.getElementById('bp-note');if(n&&r.custom)n.textContent='your own version (saved in ~/.config/monolith/base-prompt.md), told to every model and harness first'}catch(e){}}
 async function bpSave(){const r=await hhPost('/prompt/set',{text:document.getElementById('bp-text').value});toast(r.msg);bpLoad()}
 async function bpReset(){if(!confirm("Go back to MONOLITH's own base prompt?"))return;const r=await hhPost('/prompt/set',{reset:true});toast(r.msg);bpLoad()}
@@ -7651,6 +7699,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(wst(), default=str))
         if u.path == "/prompt/state":
             return self.send(json.dumps(prompt_state()))
+        if u.path == "/skills/state":
+            return self.send(json.dumps(skills_state(), default=str))
         if u.path == "/swarm/state":
             return self.send(json.dumps(swarm_state(parse_qs(u.query).get("id", [""])[0]), default=str))
         if u.path == "/models/state":
@@ -7767,6 +7817,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(studio_draw(body)))
         if u == "/prompt/set":
             return self.send(json.dumps(prompt_set(body)))
+        if u == "/skills/answer":
+            return self.send(json.dumps(skills_answer(body)))
         if u == "/swarm/start":
             return self.send(json.dumps(swarm_start_ui(body)))
         if u in ("/hands/set", "/hands/approve", "/hands/do"):

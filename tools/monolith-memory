@@ -138,7 +138,7 @@ def boot():
         tick()
     except Exception:
         pass
-    rules = rest("doctrine_neural?select=%s,long&mandatory_at_boot=is.true&kind=not.in.(reminder,todo)&order=weight.desc.nullslast&limit=40" % RULE_COLS) or []
+    rules = rest("doctrine_neural?select=%s,long&mandatory_at_boot=is.true&kind=not.in.(reminder,todo,skill)&order=weight.desc.nullslast&limit=40" % RULE_COLS) or []
     try:
         soon = [i for i in agenda(2)["items"] if i["due"]]
     except Exception:
@@ -555,6 +555,71 @@ def agenda(days=60):
     return {"now": now.isoformat(timespec="minutes"), "items": out}
 
 
+# ------------------------------------------------------------------ skills: neurons of kind "skill" wired to the Skill library
+SKILL_HUB = "skill-library"
+
+
+def _skill_hub():
+    if not rest("doctrine_neural?select=slug&slug=eq.%s" % SKILL_HUB):
+        _tolerant("doctrine_neural", "POST", {
+            "slug": SKILL_HUB, "title": "Skill library", "kind": "skill", "weight": 70, "status": "active", "tags": ["skill"],
+            "short": "Every skill MONOLITH's agents know: reusable procedures, each a SKILL.md in ~/.agents/skills and a neuron here.",
+            "long": "Skills are procedural memory. Each skill neuron is part_of this hub. Agents list them at session start, load one "
+                    "with skill_get when a task matches, and make new ones with skill_save after the user says yes (MONOLITH asks once "
+                    "the same action has happened 3 times). The first skill is how-to-make-a-skill."})
+    return SKILL_HUB
+
+
+def _skill_current(name):
+    rows = rest("doctrine_neural?select=slug,short,long,weight&kind=eq.skill&status=eq.active&tags=cs.%s"
+                % _q('{"skill:%s"}' % name)) or []
+    return rows[0] if rows else None
+
+
+def skill_neuron(b):
+    """Put a skill into the neural net (new, or a new version when its text changed) and wire it to the Skill library."""
+    name = re.sub(r"[^a-z0-9-]", "", str(b.get("name") or "").lower())[:64]
+    if not name:
+        raise ValueError("a skill needs a name")
+    desc = " ".join(str(b.get("description") or "").split())[:1024]
+    body = str(b.get("body") or "")[:60000]
+    hub = _skill_hub()
+    cur = _skill_current(name)
+    title = "Skill: " + name
+    if cur:
+        if (cur.get("long") or "") == body and (cur.get("short") or "") == desc:
+            return {"skill": name, "neuron": cur["slug"], "was": "unchanged"}
+        r = write_neuron({"slug": cur["slug"], "title": title, "short": desc, "long": body})
+        slug, was = r.get("new_version") or cur["slug"], "new version"
+    else:
+        tags = "skill,skill:" + name + ((",v" + str(b["version"])) if b.get("version") else "")
+        slug = write_neuron({"title": title, "slug": "skill-" + name, "short": desc, "long": body, "kind": "skill",
+                             "weight": 60, "tags": tags})["created"]
+        was = "created"
+    try:
+        link({"from": slug, "to": hub, "type": "part_of", "weight": 2})
+    except Exception:
+        pass
+    return {"skill": name, "neuron": slug, "was": was}
+
+
+def skill_used(b):
+    cur = _skill_current(re.sub(r"[^a-z0-9-]", "", str(b.get("name") or "").lower()))
+    if not cur:
+        return {"used": None}
+    try:
+        reinforce({"slug": cur["slug"], "amount": 1, "reason": "skill used"})
+        _bump([cur["slug"]])
+    except Exception:
+        pass
+    return {"used": cur["slug"]}
+
+
+def skills():
+    rows = rest("doctrine_neural?select=%s&kind=eq.skill&status=eq.active&order=weight.desc.nullslast&limit=200" % RULE_COLS) or []
+    return [r for r in rows if r.get("slug") != SKILL_HUB]
+
+
 def _human(sec):
     sec = abs(sec or 0)
     if sec < 3600:
@@ -599,6 +664,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, agenda(int(q.get("days", ["60"])[0])))
             if u.path == "/tick":
                 return self.send(200, tick())
+            if u.path == "/skills":
+                return self.send(200, skills())
             return self.send(404, {"error": "GET /search?q= /recall?q= /neuron?slug= /overview /boot /recent; POST /remember /forget /fact /neuron /link /reinforce /cofire"})
         except SystemExit as e:
             return self.send(503, {"error": str(e)})
@@ -614,7 +681,7 @@ class H(BaseHTTPRequestHandler):
             if self.path == "/forget":
                 return self.send(200, forget(body.get("id")))
             ops = {"/neuron": write_neuron, "/link": link, "/reinforce": reinforce, "/cofire": cofire, "/fact": edit_fact,
-                   "/agenda": agenda_add, "/agenda/done": agenda_done}
+                   "/agenda": agenda_add, "/agenda/done": agenda_done, "/skill": skill_neuron, "/skill/used": skill_used}
             if self.path in ops:
                 return self.send(200, ops[self.path](body))
             return self.send(404, {"error": "POST /remember or /forget"})
@@ -772,6 +839,17 @@ def setup():
     else:
         out["key"] = "already set"
     out["skill"] = install_skill()
+    try:
+        src_root = os.path.dirname(os.path.dirname(SKILL_SRC))
+        out["skills_in_net"] = []
+        for n in sorted(os.listdir(src_root)):
+            f = os.path.join(src_root, n, "SKILL.md")
+            if os.path.exists(f):
+                txt = open(f, encoding="utf-8").read()
+                m = re.search(r"^description:\s*(.+)$", txt, re.M)
+                out["skills_in_net"].append(skill_neuron({"name": n, "description": m.group(1).strip() if m else "", "body": txt})["was"])
+    except Exception as e:
+        out["skills_in_net"] = "skipped: %s" % e
     out["instructions"] = install_instructions()
     try:
         out["hermes_mcp"] = install_hermes_mcp()

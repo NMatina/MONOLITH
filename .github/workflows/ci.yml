@@ -26,3 +26,5 @@ jobs:
         run: bash tests/test_models.sh
       - name: Hands tests
         run: bash tests/test_hands.sh
+      - name: Skills tests
+        run: bash tests/test_skills.sh

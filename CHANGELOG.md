@@ -1,5 +1,9 @@
 # Changelog
 
+## 6.9 (2026-12-12)
+
+- The base prompt now tells every agent exactly HOW to save to the neural net on Supabase, step by step with real examples: look first (brain_recall), make a neuron for a person / place / thing / project (brain_write, with kind and weight), save single facts (memory_remember), update what changed, wire it (brain_link with a type and weight), cofire and reinforce, put dates on the agenda (agenda_add with the exact date format), and the terminal fallback (monolith-hands call) for harnesses without the tools.
+
 ## 6.8 (2026-12-12)
 
 - This brain refuses in-place changes to a neuron's text, title or tags (its re-embedding trigger). So a text edit now makes a new version of the neuron, carries its synapses over and marks the old one superseded (the neural map follows it), and finishing an agenda item marks it superseded instead of editing its tags. A repeating item gets its next occurrence as a new item.

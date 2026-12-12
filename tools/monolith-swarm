@@ -153,7 +153,8 @@ def work(run, w, extra=""):
     model = brain_model(r.get("slot", ""))
     w.update(state="working", model=model, started=time.strftime("%H:%M:%S"), steps=[])
     save(run)
-    sysmsg = (f"You are worker '{w['name']}' in a MONOLITH swarm, role: {r['name']}.\n{r['prompt']}\n\n"
+    sysmsg = (hands().base_prompt() + "\n\n" +
+              f"You are worker '{w['name']}' in a MONOLITH swarm, role: {r['name']}.\n{r['prompt']}\n\n"
               f"The whole job (for context): {run['goal']}\nYour part only: {w['task']}\n\n"
               "Use your tools; do not guess what a tool could tell you. Held actions wait for the user: say so and continue. "
               "When done, reply with your report (no more tool calls). Keep it under 400 words, facts first, sources named.")

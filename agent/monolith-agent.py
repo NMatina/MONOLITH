@@ -875,6 +875,40 @@ def _blender(a):
     return out
 
 
+
+def agenda_add(title, due="", repeat="", notes="", about=""):
+    """Put a reminder (with a due date/time, local time like 2026-12-20 14:30) or a to-do (no date) on the user's agenda.
+    Its weight in the neural net rises as the due time comes closer (100 on the day), and it shows at every session start
+    when due within two days. repeat: daily, weekly, monthly or yearly. about: comma-separated neuron slugs it concerns."""
+    return _mem("POST", "/agenda", {"title": title, "due": due, "repeat": repeat, "notes": notes, "about": about})
+
+
+def agenda(days=60):
+    """The user's agenda: overdue items, reminders due in the next N days (default 60) and to-dos, most urgent first."""
+    return _mem("GET", "/agenda?days=%d" % int(days or 60))
+
+
+def agenda_done(slug):
+    """Mark an agenda item done (a repeating one moves to its next date)."""
+    return _mem("POST", "/agenda/done", {"slug": slug})
+
+
+BASE_PROMPT_FILES = [os.path.expanduser("~/.config/monolith/base-prompt.md"),
+                     os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "prompts", "base.md")]
+
+
+def base_prompt():
+    """MONOLITH's base system prompt (the user's own version wins over the shipped one)."""
+    for f in BASE_PROMPT_FILES:
+        try:
+            t = open(f, encoding="utf-8").read().strip()
+            if t:
+                return t
+        except OSError:
+            pass
+    return ""
+
+
 S, I, B = "string", "integer", "boolean"
 TOOLS = {
     # memory: the neural net every model and harness shares
@@ -882,6 +916,11 @@ TOOLS = {
     "memory_search": (memory_search, {"query": (S, "two or three words")}, ["query"]),
     "memory_remember": (memory_remember, {"fact": (S, "one fact in plain words"), "about": (S, "who or what it is about"),
                                           "importance": (I, "1 to 5")}, ["fact"]),
+    "agenda_add": (agenda_add, {"title": (S, "what"), "due": (S, "local date/time like 2026-12-20 14:30; empty = to-do"),
+                                "repeat": (S, "daily, weekly, monthly or yearly"), "notes": (S, "details"),
+                                "about": (S, "comma-separated neuron slugs it concerns")}, ["title"]),
+    "agenda": (agenda, {"days": (I, "how far ahead, default 60")}, []),
+    "agenda_done": (agenda_done, {"slug": (S, "the item's slug from agenda")}, ["slug"]),
     "memory_edit": (memory_edit, {"id": (S, "fact id"), "fact": (S, "corrected fact"), "details": (S, "more detail"), "importance": (I, "1 to 5")}, ["id"]),
     "memory_forget": (memory_forget, {"id": (S, "fact id")}, ["id"]),
     "brain_recall": (brain_recall, {"query": (S, "what you are thinking about")}, ["query"]),
@@ -1048,7 +1087,7 @@ def mcp():
             continue
         if method == "initialize":
             res = {"protocolVersion": params.get("protocolVersion") or "2025-06-18", "capabilities": {"tools": {"listChanged": False}},
-                   "serverInfo": {"name": "monolith", "version": "5.0"}, "instructions": MCP_INSTRUCTIONS}
+                   "serverInfo": {"name": "monolith", "version": "5.0"}, "instructions": (base_prompt() + "\n\n" + MCP_INSTRUCTIONS).strip()}
         elif method == "ping":
             res = {}
         elif method == "tools/list":
@@ -1173,6 +1212,9 @@ if mcols:
             ids.append(TID)
         m["toolIds"] = ids
         prm.setdefault("function_calling", "native")
+        sysp = prm.get("system") or ""
+        if inp.get("system") and (not sysp.strip() or "[MONOLITH base prompt]" in sysp):  # never overwrite a prompt you wrote yourself
+            prm["system"] = "[MONOLITH base prompt]\n" + inp["system"]
         if r:
             db.execute("update model set meta=?, params=?, updated_at=? where id=?", (json.dumps(m), json.dumps(prm), now, mid))
         else:
@@ -1206,7 +1248,7 @@ def link():
     webui = next((ln.split()[0] for ln in names if "open-webui" in ln), None)
     if not webui:
         return {"ok": False, "why": "Open WebUI is not running (it starts when the chat app is Open WebUI)"}
-    payload = json.dumps({"id": OWUI_TOOL_ID, "code": owui_code(), "specs": owui_specs(), "models": brain_models(),
+    payload = json.dumps({"id": OWUI_TOOL_ID, "code": owui_code(), "specs": owui_specs(), "models": brain_models(), "system": base_prompt(),
                           "valves": {"base_url": f"http://127.0.0.1:{PORT}", "token": token()}})
     p = subprocess.run(["docker", "exec", "-i", "-w", "/app/backend", webui, "python3", "-c", OWUI_LINK],
                        input=payload, capture_output=True, text=True, timeout=90)

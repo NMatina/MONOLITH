@@ -262,6 +262,11 @@ def resume_all():
     tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "monolith-models")
     r = run([tool, "resume-all"], user=True, timeout=300)
     out["downloads"] = (r.stdout or r.stderr).strip()[-600:]
+    try:  # agenda weights rise as due times come closer
+        with urllib.request.urlopen("http://127.0.0.1:8834/tick", timeout=60) as t:
+            out["agenda"] = json.load(t)
+    except Exception as e:
+        out["agenda"] = "memory not reachable: %s" % e
     return out
 
 

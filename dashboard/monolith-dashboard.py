@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 6.5 · 2026-12-12"
-RELEASE = "6.5"
+VERSION = "MONOLITH 6.6 · 2026-12-12"
+RELEASE = "6.6"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -580,6 +580,48 @@ def studio_draw(body):
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=1900, env={**os.environ, "HOME": HOME, "MONO_DATA": DATA})
     out = (r.stdout or r.stderr).strip()
     return {"msg": out[:600], "ok": out.startswith("drew")}
+
+
+
+# ---------------------------------------------------------------- 6.6: the base prompt every model and harness gets first
+def prompt_files():
+    return os.path.join(HOME, ".config", "monolith", "base-prompt.md"), os.path.join(PREFIX_DIR, "prompts", "base.md")
+
+
+def prompt_state():
+    mine, ship = prompt_files()
+    for f, custom in ((mine, True), (ship, False)):
+        try:
+            t = open(f, encoding="utf-8").read()
+            if t.strip():
+                return {"text": t, "custom": custom}
+        except OSError:
+            pass
+    return {"text": "", "custom": False}
+
+
+def prompt_set(body):
+    mine, _ = prompt_files()
+    if body.get("reset"):
+        try:
+            os.remove(mine)
+        except OSError:
+            pass
+    else:
+        text = str(body.get("text", "")).strip()
+        if len(text) < 20:
+            return {"msg": "that is too short to be a base prompt"}
+        os.makedirs(os.path.dirname(mine), exist_ok=True)
+        with open(mine, "w", encoding="utf-8") as f:
+            f.write(text[:20000] + "\n")
+        give_to_user(mine)
+
+    def apply():  # DSH + shared AGENTS.md, Hermes, then Open WebUI's MONOLITH models
+        env = {**os.environ, "MONO_USER": USER, "MONO_HOME": HOME, "HOME": HOME, "MONO_DATA": DATA}
+        subprocess.run([os.path.join(PREFIX_DIR, "tools", "monolith-memory"), "setup"], capture_output=True, timeout=300, env=env)
+        subprocess.run(["python3", os.path.join(PREFIX_DIR, "agent", "monolith-agent.py"), "link"], capture_output=True, timeout=300, env=env)
+    threading.Thread(target=apply, daemon=True).start()
+    return {"msg": "Base prompt saved. Every harness gets it from its next new conversation (Open WebUI restarts in a moment)."}
 
 
 # ---- extension store (catalog built nightly by monolith-harness catalog)
@@ -2318,7 +2360,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 6.5">6.5</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 6.6">6.6</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2432,6 +2474,9 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=hh-perm style="flex-basis:100%;display:flex;gap:.9em;flex-wrap:wrap;margin-top:.3em"></div>
 <details style="flex-basis:100%;margin-top:.3em"><summary class=g style="cursor:pointer">Terminal commands that run without asking (one per line; a line matches that command and anything after it)</summary><textarea id=hh-cmds rows=6 style="width:100%;margin-top:.3em;font-family:ui-monospace,monospace"></textarea><button onclick="hhSaveCmds()">Save list</button></details>
 <div id=hh-wait style="flex-basis:100%;margin-top:.3em"></div></div>
+<div class=hchat id=hprompt style="margin-top:.5em;border-color:#d29922;background:rgba(210,153,34,.06);flex-wrap:wrap"><b style="color:#e3b341">📜 BASE PROMPT</b><span class=g id=bp-note>what every model and harness on MONOLITH is told first (Open WebUI, DSH, Hermes, the agent, the swarm)</span>
+<textarea id=bp-text rows=10 style="flex-basis:100%;width:100%;margin-top:.4em;font-family:ui-monospace,monospace;font-size:.85em"></textarea>
+<div style="flex-basis:100%;display:flex;gap:.5em;margin-top:.3em"><button onclick="bpSave()">💾 Save and apply everywhere</button><button onclick="bpReset()">↺ Back to MONOLITH's</button></div></div>
 <div class=hchat id=hswarm style="margin-top:.5em;border-color:#58a6ff;background:rgba(88,166,255,.06);flex-wrap:wrap"><b style="color:#79c0ff">🐝 SWARM</b><span class=g>named workers run at the same time on your brain with Hands and the neural net, then @verifier checks them</span>
 <div style="flex-basis:100%;display:flex;gap:.5em;margin-top:.4em"><input id=sw-goal placeholder="Give the swarm a job, e.g. compare 3 marine VHF radios under $300 and save the best pick to memory" style="flex:1" onkeydown="if(event.key==='Enter')swGo()"><button onclick="swGo()">🐝 Start</button></div>
 <div id=sw-runs style="flex-basis:100%;margin-top:.4em"></div></div>
@@ -2518,7 +2563,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">6.5</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">6.6</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2642,6 +2687,10 @@ const l=document.getElementById('wu-list');if(l)l.innerHTML=Object.entries(w.res
 async function wuSet(k,on){await hhPost('/update/settings',{[k]:on});toast(on?'on':'off')}
 async function wuGo(){if(!confirm('Update everything now? Open WebUI and the brain restart along the way (each is backed up and rolled back by itself if the new version fails). Takes a while.'))return;const r=await hhPost('/update/everything',{});toast(r.msg);setTimeout(wuLoad,5000)}
 setTimeout(wuLoad,2500);
+async function bpLoad(){try{const r=await fetch('/prompt/state').then(r=>r.json());const t=document.getElementById('bp-text');if(t&&document.activeElement!==t)t.value=r.text||'';const n=document.getElementById('bp-note');if(n&&r.custom)n.textContent='your own version (saved in ~/.config/monolith/base-prompt.md), told to every model and harness first'}catch(e){}}
+async function bpSave(){const r=await hhPost('/prompt/set',{text:document.getElementById('bp-text').value});toast(r.msg);bpLoad()}
+async function bpReset(){if(!confirm("Go back to MONOLITH's own base prompt?"))return;const r=await hhPost('/prompt/set',{reset:true});toast(r.msg);bpLoad()}
+setTimeout(bpLoad,2600);
 async function hChat(which){if(HSTATE&&HSTATE.chat===which){toast('Already your chat app');return}
 const r=await fetch('/harness/chat',{method:'POST',headers:{'X-Mono':'1','Content-Type':'application/json'},body:JSON.stringify({which})}).then(r=>r.json());toast(r.msg);
 setTimeout(hLoad,1500);setTimeout(()=>{const fa=document.getElementById('f-ai');if(fa){fa.dataset.src=which==='dsh'?'/harness/open':'';}if(typeof go==='function')go()},4000)}
@@ -7600,6 +7649,8 @@ class H(BaseHTTPRequestHandler):
                     w["running"] = True
                 return w
             return self.send(json.dumps(wst(), default=str))
+        if u.path == "/prompt/state":
+            return self.send(json.dumps(prompt_state()))
         if u.path == "/swarm/state":
             return self.send(json.dumps(swarm_state(parse_qs(u.query).get("id", [""])[0]), default=str))
         if u.path == "/models/state":
@@ -7714,6 +7765,8 @@ class H(BaseHTTPRequestHandler):
                                          "an update is already running" if "already" in r.stderr else "could not start: " + r.stderr[-200:]}))
         if u == "/studio/draw":
             return self.send(json.dumps(studio_draw(body)))
+        if u == "/prompt/set":
+            return self.send(json.dumps(prompt_set(body)))
         if u == "/swarm/start":
             return self.send(json.dumps(swarm_start_ui(body)))
         if u in ("/hands/set", "/hands/approve", "/hands/do"):

@@ -124,7 +124,7 @@ def _like(cols, words):
 
 def search(q, limit=12):
     words = [w for w in re.split(r"\s+", q or "") if len(w) > 1] or [q]
-    facts = rest("factoids?select=%s&status=neq.deleted&%s&order=importance.desc.nullslast&limit=%d"
+    facts = rest("factoids?select=%s&status=not.in.(archived,rejected)&%s&order=importance.desc.nullslast&limit=%d"
                  % (FACT_COLS, _like(["fact", "details", "about"], words), limit)) or []
     rules = rest("doctrine_neural?select=%s&%s&order=weight.desc.nullslast&limit=%d"
                  % (RULE_COLS, _like(["title", "short", "long"], words), limit)) or []
@@ -133,38 +133,59 @@ def search(q, limit=12):
 
 
 def boot():
-    return rest("doctrine_neural?select=%s,long&mandatory_at_boot=is.true&order=weight.desc.nullslast&limit=40" % RULE_COLS) or []
+    """The standing rules, plus the agenda: what is overdue or due in the next two days (weights refreshed first)."""
+    try:
+        tick()
+    except Exception:
+        pass
+    rules = rest("doctrine_neural?select=%s,long&mandatory_at_boot=is.true&kind=not.in.(reminder,todo)&order=weight.desc.nullslast&limit=40" % RULE_COLS) or []
+    try:
+        soon = [i for i in agenda(2)["items"] if i["due"]]
+    except Exception:
+        soon = []
+    return {"rules": rules, "agenda_due_soon": soon, "now": _now().isoformat(timespec="minutes")}
 
 
 def recent(n=15):
-    return rest("factoids?select=%s&status=neq.deleted&order=updated_at.desc&limit=%d" % (FACT_COLS, int(n))) or []
+    return rest("factoids?select=%s&status=not.in.(archived,rejected)&order=updated_at.desc&limit=%d" % (FACT_COLS, int(n))) or []
+
+
+FACT_LIVE = "confirmed"   # this brain's factoids take confirmed / archived / rejected
+
+
+def importance_100(v):
+    """Tools speak 1..5; this brain stores 0..100."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return 60
+    return int(max(0, min(100, v * 20 if v <= 5 else v)))
 
 
 def remember(fact, details=None, about=None, category=None, importance=3, tags=None, source="monolith"):
     fact = (fact or "").strip()
     if not fact:
         raise ValueError("nothing to remember")
-    row = {"fact": fact[:2000], "status": "active", "importance": max(1, min(5, int(importance or 3)))}
+    row = {"fact": fact[:2000], "status": FACT_LIVE, "importance": importance_100(importance), "source_kind": "nick_said"}
     for k, v in (("details", details), ("about", about), ("category", category)):
         if v:
             row[k] = str(v)[:4000]
     row["tags"] = list(tags or []) + ["via:" + source]
     try:
-        out = rest("factoids", "POST", row, prefer="return=representation")
-    except urllib.error.HTTPError as e:
-        if e.code == 400:  # a column this brain does not have: keep only the basics
-            out = rest("factoids", "POST", {"fact": row["fact"], "status": "active"}, prefer="return=representation")
-        else:
-            raise
+        out = _tolerant("factoids", "POST", row)
+    except RuntimeError:
+        # a value this brain does not take (category / source kind): keep only the basics
+        out = rest("factoids", "POST", {"fact": row["fact"], "status": FACT_LIVE, "importance": row["importance"]},
+                   prefer="return=representation")
     return (out or [{}])[0]
 
 
 def forget(fid):
-    return rest("factoids?id=eq.%s" % urllib.parse.quote(str(fid)), "PATCH", {"status": "deleted"}, prefer="return=representation")
+    return rest("factoids?id=eq.%s" % urllib.parse.quote(str(fid)), "PATCH", {"status": "archived"}, prefer="return=representation")
 
 
 # ------------------------------------------------------------------ the neural net: neurons, synapses, weights
-DEAD = ("superseded", "deprecated", "deleted")
+DEAD = ("superseded", "deprecated", "deleted", "archived")
 EDGE_COLS = "from_slug,to_slug,edge_type,weight,cofire_count,note"
 
 
@@ -264,6 +285,8 @@ def write_neuron(b):
     """Create a neuron, or change one (by slug)."""
     slug = (b.get("slug") or "").strip()
     row = {k: b[k] for k in ("title", "short", "long", "kind", "weight", "tags", "summary_tldr", "status", "nick_priority") if b.get(k) not in (None, "")}
+    if "weight" in row:  # neuron weights are whole numbers in this brain
+        row["weight"] = int(round(float(row["weight"])))
     if isinstance(row.get("tags"), str):
         row["tags"] = [t.strip() for t in row["tags"].split(",") if t.strip()]
     if slug and rest("doctrine_neural?select=slug&slug=eq.%s" % _q(slug)):
@@ -276,7 +299,8 @@ def write_neuron(b):
         slug = slug + "-" + str(int(time.time()))[-5:]
     row.update(slug=slug, status=row.get("status", "active"))
     row.setdefault("kind", "fact")
-    row.setdefault("weight", _scale() / 2)
+    row.setdefault("weight", 50)
+    row["weight"] = int(round(float(row["weight"])))
     _tolerant("doctrine_neural", "POST", row)
     return {"created": slug}
 
@@ -324,7 +348,7 @@ def reinforce(b):
     r = rows[0]
     cur, top = float(r.get("weight") or 0), _scale()
     w = max(0, min(max(top, cur), cur + amt * top / 50.0))
-    row = {"weight": round(w, 2)}
+    row = {"weight": int(round(w))}
     if amt > 0:
         row["reinforcement_count"] = (r.get("reinforcement_count") or 0) + 1
     else:
@@ -344,6 +368,8 @@ def cofire(b):
 def edit_fact(b):
     fid = b.get("id")
     row = {k: b[k] for k in ("fact", "details", "about", "category", "importance") if b.get(k) not in (None, "")}
+    if "importance" in row:
+        row["importance"] = importance_100(row["importance"])
     if not fid or not row:
         raise ValueError("give the fact id and what to change")
     out = _tolerant("factoids?id=eq.%s" % _q(fid), "PATCH", row)
@@ -362,6 +388,156 @@ def overview():
         types[x.get("edge_type") or "?"] = types.get(x.get("edge_type") or "?", 0) + 1
     strong = rest("doctrine_neural?select=slug,title,weight&order=weight.desc.nullslast&limit=12") or []
     return {"neurons": len(live), "kinds": kinds, "synapses": len(e), "synapse_types": types, "strongest": strong}
+
+
+
+# ------------------------------------------------------------------ the agenda: reminders and to-dos as neurons whose weight rises as they come due
+import datetime as _dt
+
+AGENDA_KINDS = ("reminder", "todo")
+RAMP_DAYS = 14          # weight starts rising this many days before the due time
+W_FAR, W_DUE, W_TODO = 10, 100, 40
+
+
+def _now():
+    return _dt.datetime.now().astimezone()
+
+
+def _parse_due(s):
+    s = (s or "").strip()
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M%z", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            d = _dt.datetime.strptime(s, fmt)
+            if fmt == "%Y-%m-%d":
+                d = d.replace(hour=9)  # a date alone means 9 in the morning
+            return d if d.tzinfo else d.astimezone()
+        except ValueError:
+            pass
+    raise ValueError("due must look like 2026-12-20 or 2026-12-20 14:30 (local time)")
+
+
+def _tag(tags, key):
+    return next((t.split(":", 1)[1] for t in tags or [] if t.startswith(key + ":")), None)
+
+
+def due_weight(due, now=None):
+    """10 until two weeks out, then rising in a straight line to 100 at the due time; 100 while overdue."""
+    if not due:
+        return W_TODO
+    left = (due - (now or _now())).total_seconds() / 86400
+    if left <= 0:
+        return W_DUE
+    if left >= RAMP_DAYS:
+        return W_FAR
+    return int(round(W_DUE - (left / RAMP_DAYS) * (W_DUE - W_FAR)))
+
+
+def agenda_items(include_done=False):
+    rows = rest("doctrine_neural?select=slug,title,short,long,kind,weight,tags,status,mandatory_at_boot&kind=in.(reminder,todo)&limit=500") or []
+    out = []
+    for r in rows:
+        tags = r.get("tags") or []
+        if (_tag(tags, "done") or (r.get("status") or "active") in DEAD) and not include_done:
+            continue
+        due = _tag(tags, "due")
+        r["due"] = due
+        r["repeat"] = _tag(tags, "repeat")
+        out.append(r)
+    out.sort(key=lambda r: (r["due"] is None, r["due"] or "", -(r.get("weight") or 0)))
+    return out
+
+
+def tick():
+    """Recompute every open reminder's weight; the ones due within two days (or overdue) are read at every session start."""
+    now, changed = _now(), 0
+    for r in agenda_items():
+        due = _parse_due(r["due"]) if r["due"] else None
+        w = due_weight(due, now)
+        boot = bool(due and (due - now).total_seconds() < 2 * 86400)
+        if w != r.get("weight") or boot != bool(r.get("mandatory_at_boot")):
+            _tolerant("doctrine_neural?slug=eq.%s" % _q(r["slug"]), "PATCH", {"weight": w, "mandatory_at_boot": boot}, prefer="return=minimal")
+            changed += 1
+    return {"open": len(agenda_items()), "reweighted": changed}
+
+
+def agenda_add(b):
+    title = (b.get("title") or "").strip()
+    if not title:
+        raise ValueError("what is it? give a title")
+    due = _parse_due(b.get("due")) if b.get("due") else None
+    rep = (b.get("repeat") or "").strip().lower()
+    if rep and rep not in ("daily", "weekly", "monthly", "yearly"):
+        raise ValueError("repeat is daily, weekly, monthly or yearly")
+    kind = "reminder" if due else "todo"
+    tags = ["agenda"] + (["due:" + due.isoformat(timespec="minutes")] if due else []) + (["repeat:" + rep] if rep else [])
+    slug = "%s-%s-%s" % (kind, _slugify(title)[:40], secrets_hex())
+    row = {"slug": slug, "title": title[:200], "short": (b.get("notes") or title)[:500], "long": b.get("notes") or "",
+           "kind": kind, "weight": due_weight(due), "tags": tags, "status": "active",
+           "mandatory_at_boot": bool(due and (due - _now()).total_seconds() < 2 * 86400)}
+    _tolerant("doctrine_neural", "POST", row)
+    for other in [x.strip() for x in str(b.get("about") or "").split(",") if x.strip()]:
+        try:  # wire it to the people / places / projects it is about
+            link({"from": slug, "to": other, "type": "about", "weight": 1.5})
+        except Exception:
+            pass
+    return {"added": slug, "due": due.isoformat(timespec="minutes") if due else None, "weight": row["weight"]}
+
+
+def _bump_due(due, rep):
+    if rep == "daily":
+        return due + _dt.timedelta(days=1)
+    if rep == "weekly":
+        return due + _dt.timedelta(days=7)
+    if rep == "monthly":
+        m = due.month % 12 + 1
+        return due.replace(year=due.year + (due.month == 12), month=m, day=min(due.day, 28))
+    return due.replace(year=due.year + 1)
+
+
+def agenda_done(b):
+    slug = b.get("slug")
+    rows = rest("doctrine_neural?select=slug,tags&slug=eq.%s" % _q(slug)) or []
+    if not rows:
+        raise ValueError("no agenda item %r" % slug)
+    tags = rows[0].get("tags") or []
+    rep, due = _tag(tags, "repeat"), _tag(tags, "due")
+    if rep and due:  # repeating: move to the next time instead of closing it
+        nxt = _bump_due(_parse_due(due), rep)
+        tags = [t for t in tags if not t.startswith("due:")] + ["due:" + nxt.isoformat(timespec="minutes")]
+        _tolerant("doctrine_neural?slug=eq.%s" % _q(slug), "PATCH", {"tags": tags, "weight": due_weight(nxt), "mandatory_at_boot": False})
+        return {"next": nxt.isoformat(timespec="minutes")}
+    tags = tags + ["done:" + _now().isoformat(timespec="minutes")]
+    _tolerant("doctrine_neural?slug=eq.%s" % _q(slug), "PATCH", {"tags": tags, "weight": 0, "mandatory_at_boot": False})
+    return {"done": slug}
+
+
+def secrets_hex():
+    import secrets
+    return secrets.token_hex(2)
+
+
+def agenda(days=60):
+    now, out = _now(), []
+    for r in agenda_items():
+        due = _parse_due(r["due"]) if r["due"] else None
+        if due and (due - now).days > int(days):
+            continue
+        left = None if not due else (due - now).total_seconds()
+        when = ("OVERDUE" if left is not None and left < 0 else "due in %s" % _human(left)) if due else "to-do, no date"
+        out.append({"slug": r["slug"], "title": r["title"], "notes": r.get("short"), "due": r["due"], "repeat": r["repeat"],
+                    "weight": r.get("weight"), "when": when})
+    return {"now": now.isoformat(timespec="minutes"), "items": out}
+
+
+def _human(sec):
+    sec = abs(sec or 0)
+    if sec < 3600:
+        return "%d min" % (sec // 60)
+    if sec < 86400:
+        return "%.0f h" % (sec / 3600)
+    return "%.0f days" % (sec / 86400)
 
 
 # ------------------------------------------------------------------ HTTP service (127.0.0.1 only)
@@ -395,6 +571,10 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, neuron(q.get("slug", [""])[0]))
             if u.path == "/overview":
                 return self.send(200, overview())
+            if u.path == "/agenda":
+                return self.send(200, agenda(int(q.get("days", ["60"])[0])))
+            if u.path == "/tick":
+                return self.send(200, tick())
             return self.send(404, {"error": "GET /search?q= /recall?q= /neuron?slug= /overview /boot /recent; POST /remember /forget /fact /neuron /link /reinforce /cofire"})
         except SystemExit as e:
             return self.send(503, {"error": str(e)})
@@ -409,7 +589,8 @@ class H(BaseHTTPRequestHandler):
                                                body.get("importance", 3), body.get("tags"), body.get("source") or "api"))
             if self.path == "/forget":
                 return self.send(200, forget(body.get("id")))
-            ops = {"/neuron": write_neuron, "/link": link, "/reinforce": reinforce, "/cofire": cofire, "/fact": edit_fact}
+            ops = {"/neuron": write_neuron, "/link": link, "/reinforce": reinforce, "/cofire": cofire, "/fact": edit_fact,
+                   "/agenda": agenda_add, "/agenda/done": agenda_done}
             if self.path in ops:
                 return self.send(200, ops[self.path](body))
             return self.send(404, {"error": "POST /remember or /forget"})
@@ -510,17 +691,24 @@ def install_hermes_mcp():
 
 
 BEGIN, END = "<!-- MONOLITH memory: begin (managed, edits inside are replaced) -->", "<!-- MONOLITH memory: end -->"
-AGENTS_BLOCK = BEGIN + """
-## MONOLITH: memory and hands on this computer
-You share one neural net (neurons, synapses, weights) and one set of hands with every other model and harness here.
-Use the MONOLITH tools if they are listed (DSH: `mcp__monolith__*`); otherwise run `monolith-hands call <tool> '<json>'`
+def base_prompt():
+    for f in (os.path.join(UHOME, ".config", "monolith", "base-prompt.md"), os.path.join(os.path.dirname(HERE), "prompts", "base.md")):
+        try:
+            t = open(f, encoding="utf-8").read().strip()
+            if t:
+                return t
+        except OSError:
+            pass
+    return ""
+
+
+def agents_block():
+    return BEGIN + """
+## MONOLITH base prompt (edit it in the dashboard: Harness > Base prompt)
+""" + base_prompt() + """
+
+Tools: use the MONOLITH tools if they are listed (DSH: `mcp__monolith__*`); otherwise run `monolith-hands call <tool> '<json>'`
 in the terminal (`monolith-hands tools` lists them; skill: monolith-hands).
-- Start of a session: `memory_boot`, and follow those rules.
-- Before answering anything about the user, their businesses, projects, people, boats, machines or preferences: `brain_recall` (it follows the synapses).
-- The user states a durable fact, decision, preference or correction, or asks you to remember: `memory_remember` or `brain_write`; wire it with `brain_link`.
-- After an answer that used several neurons: `brain_cofire`; when something proves right or wrong: `brain_reinforce`.
-- Hands: terminal, every file, a real browser, web search, MONOLITH's tabs, music, visualizers and offline library (`library_search`).
-- Held actions wait for the user in the dashboard (Harness > Hands). Never save or type passwords, keys or account numbers.
 """ + END
 
 
@@ -536,9 +724,9 @@ def install_instructions():
         path = os.path.join(root, "AGENTS.md")
         text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
         if BEGIN in text and END in text:
-            text = text[:text.index(BEGIN)] + AGENTS_BLOCK + text[text.index(END) + len(END):]
+            text = text[:text.index(BEGIN)] + agents_block() + text[text.index(END) + len(END):]
         else:
-            text = (text.rstrip() + "\n\n" if text.strip() else "") + AGENTS_BLOCK + "\n"
+            text = (text.rstrip() + "\n\n" if text.strip() else "") + agents_block() + "\n"
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
         if os.geteuid() == 0:

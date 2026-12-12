@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.6 (2026-12-12)
+
+- **Fixed: agents could not write to the neural net.** This brain only takes fact status confirmed / archived / rejected (MONOLITH sent "active"), stores importance 0 to 100 (tools say 1 to 5, now scaled) and keeps neuron weights as whole numbers (MONOLITH sent decimals like 100.0). Remembering, forgetting (now "archived"), writing neurons and reinforcing all work again.
+- **The agenda: reminders and to-dos in the neural net.** `agenda_add` (title, due date/time, repeat daily/weekly/monthly/yearly, about = related neurons), `agenda`, `agenda_done`. Each item is a neuron whose weight rises as it comes due: 10 until two weeks out, then up in a straight line to 100 on the due time, staying 100 while overdue. Items due within two days come back in `memory_boot` at the start of every conversation. The resume timer refreshes the weights every 15 minutes. Repeating items move to their next date when done.
+- **A base system prompt for every model and harness**: always remember people, places, things, dates and times; put dates on the agenda; check `memory_boot` and the agenda at the start; recall before answering; wire, cofire and reinforce neurons. It goes into DSH's and the shared AGENTS.md, the MCP instructions (DSH, Hermes), Open WebUI's MONOLITH models (only if you have not written your own system prompt there) and every swarm worker. Edit it in **Harness > 📜 Base prompt**.
+
 ## 6.5 (2026-12-12)
 
 - The engine update compares against the release the running build was made from (recorded in the build), not the source checkout, so a rolled-back build gets rebuilt the next night.

@@ -336,15 +336,23 @@ def comfyui_starter_models():
     return "; downloading Z-Image-Turbo to draw with (Models tab)" if r.returncode == 0 else "; could not start the picture model download: " + (r.stderr or r.stdout).strip()[-200:]
 
 
-def comfyui(on):
-    if not on:
-        run(["systemctl", "disable", "--now", "monolith-comfyui"])
-        save_settings(comfyui=False)
-        return {"msg": "ComfyUI stopped (still installed; switch it on again any time)"}
-    comfyui_install()
-    comfyui_paths()
-    with open(COMFY_UNIT, "w") as f:
-        f.write("""[Unit]
+def comfy_flags():
+    """Small cards (the 6 GB RTX 3050, shared with the brain) move weights between the GPU and RAM; big cards run at full speed."""
+    try:
+        mibs = [int(x) for x in subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                                               capture_output=True, text=True, timeout=20).stdout.split()]
+    except Exception:
+        mibs = []
+    if not mibs:
+        return "--cpu"
+    if max(mibs) < 16000:
+        return "--lowvram --reserve-vram 1.0 --disable-smart-memory"
+    return ""
+
+
+def comfy_unit():
+    """Write the ComfyUI service; True when it changed."""
+    text = """[Unit]
 Description=MONOLITH ComfyUI: pictures, video and 3D on this computer (127.0.0.1:%d)
 After=network-online.target
 
@@ -352,14 +360,33 @@ After=network-online.target
 User=%s
 Environment=HOME=%s
 WorkingDirectory=%s
-ExecStart=%s/venv/bin/python main.py --listen 127.0.0.1 --port %d --output-directory %s --enable-cors-header http://monolith
+ExecStart=%s/venv/bin/python main.py --listen 127.0.0.1 --port %d --output-directory %s --enable-cors-header http://monolith %s
 Restart=on-failure
 RestartSec=10
 Nice=5
 
 [Install]
 WantedBy=multi-user.target
-""" % (COMFY_PORT, USER, UHOME, COMFY, COMFY, COMFY_PORT, COMFY_OUT))
+""" % (COMFY_PORT, USER, UHOME, COMFY, COMFY, COMFY_PORT, COMFY_OUT, comfy_flags())
+    try:
+        if open(COMFY_UNIT).read() == text:
+            return False
+    except OSError:
+        pass
+    with open(COMFY_UNIT, "w") as f:
+        f.write(text)
+    run(["systemctl", "daemon-reload"])
+    return True
+
+
+def comfyui(on):
+    if not on:
+        run(["systemctl", "disable", "--now", "monolith-comfyui"])
+        save_settings(comfyui=False)
+        return {"msg": "ComfyUI stopped (still installed; switch it on again any time)"}
+    comfyui_install()
+    comfyui_paths()
+    comfy_unit()
     run(["systemctl", "daemon-reload"])
     run(["systemctl", "enable", "monolith-comfyui"])
     run(["systemctl", "restart", "monolith-comfyui"])
@@ -376,6 +403,8 @@ def comfyui_update():
     if not comfyui_installed():
         sys.exit("ComfyUI is not installed")
     run(["git", "-C", COMFY, "pull", "--ff-only"], user=True, timeout=600)
+    if comfy_unit() and comfyui_running():
+        run(["systemctl", "restart", "monolith-comfyui"])
     for name in COMFY_NODES:
         d = os.path.join(COMFY, "custom_nodes", name)
         if os.path.isdir(d):

@@ -1,5 +1,9 @@
 # Changelog
 
+## 7.1 (2026-12-12)
+
+- ComfyUI on a small GPU: the first Z-Image picture ran out of GPU memory on the 6 GB RTX 3050 (shared with the brain; the text encoder alone is ~8 GB). ComfyUI now starts with --lowvram (weights move between GPU and RAM) when the biggest card is under 16 GB, and at full speed on big cards (the V100S). The service is rewritten when the cards change, on every ComfyUI update.
+
 ## 7.0 (2026-12-12)
 
 - SKILLS: a new category of the neural net. Every skill is a neuron of kind "skill" wired (part_of) to a "Skill library" hub, and a standard SKILL.md (the open Agent Skills format) in ~/.agents/skills, copied to DSH, Hermes and Claude Code. Skills made by Hermes or by hand are mirrored into the net too.

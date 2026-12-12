@@ -407,7 +407,7 @@ def background(name):
     unit = "monolith-addon-" + name
     if run(["systemctl", "is-active", unit]).stdout.strip() == "active":
         return {"msg": "%s is already installing (journalctl -u %s)" % (name, unit)}
-    r = run(["systemd-run", "--unit=" + unit, "--collect", "--quiet", "--setenv=MONO_ADDON_BG=1",
+    r = run(["systemd-run", "--unit=" + unit, "--collect", "--quiet", "--property=KillMode=process", "--setenv=MONO_ADDON_BG=1",
              "--setenv=MONO_USER=" + USER, "--setenv=MONO_HOME=" + UHOME, os.path.realpath(__file__), name, "on"])
     if r.returncode:
         return {"msg": "could not start the install: " + (r.stderr or r.stdout).strip()[-200:]}

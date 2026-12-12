@@ -1,5 +1,9 @@
 # Changelog
 
+## 6.0 (2026-12-11)
+
+- Downloads started by an add-on install (Z-Image-Turbo after ComfyUI) or resumed by the resume timer keep running after that job ends. Before, systemd stopped them together with the job, and the picture model showed as cancelled at 0 GB.
+
 ## 5.9 (2026-12-11)
 
 - ComfyUI's install survives a dropping line: pip is upgraded first so a cut-off PyTorch download resumes where it stopped (`--resume-retries`) instead of starting the multi-GB wheels again from zero, with longer timeouts and more retries.

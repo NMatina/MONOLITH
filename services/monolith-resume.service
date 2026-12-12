@@ -4,6 +4,8 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+# downloads it resumes must outlive this run
+KillMode=process
 Environment=MONO_USER=@USER@
 Environment=MONO_HOME=@HOME@
 ExecStart=@PREFIX@/tools/monolith-addons resume

@@ -32,6 +32,7 @@ Last update: 2026-12-10, 21:45 Pacific (MONOLITH 4.1)
 | Gemma 4 31B UD-Q8_K_XL | 36 GB | ~/models | **done** 2026-12-11 (with vision file); not in a slot, Nick picks |
 | GLM-5.3-Flash Q8_0 | 341 GB | SLOW | downloading (hf download from the Terminal tab; 269 GB on disk at 16:07Z incl. stale partial files to clean after) |
 | MiniMax H3 FL2VA (BF16) + H3 Turbo LoRAs (lightx2v, v1.3 4-step + 8-step, BF16) | ~147 GB | ~/models/minimax-h3 | downloading since 2026-12-11 17:00Z (hf download from the Terminal tab, log ~/monolith/state/models/minimax-h3.log). Video + stereo audio generator (33B), not a chat model: no slot. Runs in ComfyUI / Diffusers / LightX2V, needs the V100s |
+| Z-Image-Turbo (Comfy-Org, BF16 + Qwen3-4B encoder + VAE) | 20.7 GB | ~/models/comfyui | downloading since 2026-12-12 01:30Z (picture model for ComfyUI, Apache-2.0) |
 | Inkling 2 Small UD-Q8_K_XL | 484 GB | | **does not fit any disk**: needs a new drive |
 | Nemotron 3.5 Super Q8_0 | 132 GB | | after GLM, if space allows |
 | Ling 3.2 air Q8_0 | 136 GB | | after GLM, if space allows |
@@ -57,6 +58,10 @@ Space: NVMe ~387 GB free minus ~115 GB still coming = ~270 GB left. SLOW 272 GB 
 ## Harnesses
 - Open WebUI, DeepSeek Harness (DSH), Hermes (add-on, needs 64K context), MONOLITH agent.
 - Web search: SearXNG add-on on 127.0.0.1:8888.
+
+## Studio (5.4+)
+- ComfyUI installed and running (127.0.0.1:8188, Studio tab), Blender installed (snap). Agents: draw_image, picture_models, blender_run.
+- FLUX 3 Image Klein (best fit for V100s, commercial OK under $5M) needs Nick to accept BFL terms on Hugging Face first.
 
 ## MONOLITH Hands (4.5): same hands and brain for every harness and model
 - One tool set (agent on 8832): terminal, every file, real browser (8835), web search, neural net (recall with synapse spreading, write, link, reinforce, cofire), dashboard tabs/music/visualizers/themes, offline library.

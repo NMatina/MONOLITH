@@ -38,7 +38,7 @@ KEEP = 3
 
 def log(msg):
     line = time.strftime("%Y-%m-%d %H:%M:%S ") + msg
-    print(line, flush=True)
+    print(line, file=sys.stderr, flush=True)
     try:
         with open(LOG, "a") as f:
             f.write(line + "\n")
@@ -64,6 +64,23 @@ def container():
 
 def inspect(ref, kind="container"):
     return json.loads(d(kind, "inspect", ref).stdout)[0]
+
+
+def target(ref):
+    """A version-pinned image (…:v0.13.5) moves to the newest release tag; :main, :latest, :cuda… are pulled as they are."""
+    repo, _, tag = ref.rpartition(":")
+    if not repo or "/" in tag or not re.fullmatch(r"v?\d+(\.\d+)+(-[\w.]+)?", tag):
+        return ref
+    try:
+        req = urllib.request.Request("https://api.github.com/repos/open-webui/open-webui/releases/latest",
+                                     headers={"User-Agent": "monolith", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            latest = json.load(r)["tag_name"]
+    except Exception:
+        return ref
+    suffix = re.search(r"(-[\w.]+)$", tag)  # keep a variant like -cuda or -ollama
+    new = latest if latest.startswith("v") == tag.startswith("v") else ("v" + latest.lstrip("v") if tag.startswith("v") else latest.lstrip("v"))
+    return "%s:%s%s" % (repo, new, suffix.group(1) if suffix else "")
 
 
 def version_of(name):
@@ -136,7 +153,7 @@ def check():
     if not name:
         return {"state": "none", "msg": "Open WebUI is not installed"}
     info = inspect(name)
-    ref = info["Config"]["Image"]
+    ref = target(info["Config"]["Image"])
     d("pull", ref, timeout=7200)
     new_id = inspect(ref, "image")["Id"]
     st = {"container": name, "image": ref, "current": version_of(name) if info["State"]["Running"] else "?",
@@ -150,7 +167,7 @@ def apply():
     if not name:
         return {"msg": "Open WebUI is not installed"}
     info = inspect(name)
-    ref, old_id = info["Config"]["Image"], info["Image"]
+    ref, old_id = target(info["Config"]["Image"]), info["Image"]
     was_running = info["State"]["Running"]
     old_ver = version_of(name) if was_running else "?"
     log("checking %s (now %s)" % (ref, old_ver))

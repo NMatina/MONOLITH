@@ -1,5 +1,9 @@
 # Changelog
 
+## 6.3 (2026-12-12)
+
+- Open WebUI installed on a version tag (like `:v0.13.5`) now moves to the newest release tag (keeping variants like `-cuda`); before, it re-pulled the same old tag and said "already the newest".
+
 ## 6.2 (2026-12-12)
 
 **Everything updates itself, every night.** After MONOLITH and the harness, `monolith-addons update-all` updates:

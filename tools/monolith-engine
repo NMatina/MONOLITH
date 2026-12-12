@@ -3,6 +3,8 @@
 #   monolith-engine status        built for which cards, and which cards are in the machine
 #   monolith-engine build         rebuild for every card in the machine (10 to 20 minutes), then restart the brain
 #   monolith-engine build --tag bNNNN   a specific llama.cpp release instead of the newest
+#   monolith-engine update        build the newest llama.cpp release only if it is newer than the one running (nightly)
+#   monolith-engine rollback      go back to the build before the last one
 # Volta (V100, compute 7.0) needs a CUDA 12 toolkit: CUDA 13 no longer builds for it.
 set -euo pipefail
 SRC="$HOME/engines/llama.cpp"
@@ -62,5 +64,19 @@ build)
     echo "built $TAG for compute $ARCHS (the old build is in build.old)"
     sudo -n systemctl restart monolith-brain 2>/dev/null && echo "brain restarted" || echo "now run: monolith restart"
     ;;
-*) sed -n '2,6p' "$0"; exit 1 ;;
+update)
+    LATEST=$(git ls-remote --tags --refs https://github.com/ggml-org/llama.cpp.git 'b*' | sed 's#.*refs/tags/##' | grep -E '^b[0-9]+$' | sort -V | tail -1)
+    NOW=$(git -C "$SRC" describe --tags --exact-match 2>/dev/null || echo none)
+    [ -n "$LATEST" ] || { echo "CURRENT could not reach GitHub"; exit 0; }
+    if [ "$LATEST" = "$NOW" ]; then echo "CURRENT $NOW"; exit 0; fi
+    if "$0" build --tag "$LATEST" >/tmp/monolith-engine-update.log 2>&1; then echo "BUILT $NOW -> $LATEST"
+    else echo "FAILED to build $LATEST (old engine untouched)"; tail -3 /tmp/monolith-engine-update.log; fi
+    ;;
+rollback)
+    cd "$SRC"
+    [ -d build.old ] || { echo "no older build to go back to"; exit 1; }
+    rm -rf build.bad; mv build build.bad; mv build.old build
+    echo "engine put back to the build before (the failed one is in build.bad)"
+    ;;
+*) sed -n '2,8p' "$0"; exit 1 ;;
 esac

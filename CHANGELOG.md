@@ -1,5 +1,16 @@
 # Changelog
 
+## 6.2 (2026-12-12)
+
+**Everything updates itself, every night.** After MONOLITH and the harness, `monolith-addons update-all` updates:
+- Open WebUI (backed up, rolled back if the new one fails; 6.1)
+- the brain engine: builds the newest llama.cpp release when there is one, restarts the brain, and puts the previous build back if the brain does not answer (`monolith-engine update` / `rollback`)
+- ComfyUI and its node packs, Hermes, SearXNG (new image, same settings), the agents' browser (Playwright + Chromium), the hf download tool
+- system packages (`apt upgrade`), with the NVIDIA driver and CUDA packages held exactly as installed; it says when a restart is needed and never restarts by itself
+- snaps (Blender)
+
+Harness > **Auto-update** shows the last run per part, with "Update everything every night" (on by default), "incl. Open WebUI" and "⬆ Update everything now".
+
 ## 6.1 (2026-12-12)
 
 - **Open WebUI updates itself.** Every night with MONOLITH's own update (and from Harness > Open WebUI updates > ⬆ Update now): `tools/monolith-webui-update` pulls the newest image, stops Open WebUI, saves its whole data folder (chats, users, tools, settings) to `~/monolith-backups`, keeps the old image, recreates the container with exactly the same settings on the new image, waits for it to answer, and puts the old one back by itself if it does not. Keeps the newest 3 backups. `sudo monolith-webui-update rollback` goes back by hand. On by default; switch it off with the checkbox.

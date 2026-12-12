@@ -9,6 +9,8 @@
   monolith-addons comfyui update         update ComfyUI and its node packs
   monolith-addons blender on|off         Blender (latest, from the snap store)
   monolith-addons resume                 finish installs a reboot cut off and carry on downloads (the timer runs this)
+  monolith-addons update-all             update everything that can update (nightly): Open WebUI, the engine, ComfyUI,
+                                         Hermes, SearXNG, the agents' browser, the hf tool, system packages (graphics driver held)
 
 Runs as root (Docker and the service need it); Hermes itself is installed and runs as the MONOLITH user.
 Both use only this computer: SearXNG asks search engines for you, Hermes thinks with your own brain.
@@ -419,6 +421,132 @@ def installing(name):
     return run(["systemctl", "is-active", "monolith-addon-" + name]).stdout.strip() == "active"
 
 
+# ------------------------------------------------------------------ everything updates itself (nightly)
+AUTO = os.path.join(DATA, "state", "autoupdate.json")
+HOLD = re.compile(r"^(nvidia-|libnvidia-|cuda-|libcuda|libcudnn|libnccl|xserver-xorg-video-nvidia)")
+
+
+def brain_ok(wait=180):
+    port = C.get("MONOLITH_PORT") or "18080"
+    t0 = time.time()
+    while time.time() - t0 < wait:
+        if http_ok("http://127.0.0.1:%s/health" % port, timeout=5):
+            return True
+        time.sleep(5)
+    return False
+
+
+def upd_engine():
+    tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "monolith-engine")
+    r = run([tool, "update"], user=True, timeout=7200)
+    out = (r.stdout or r.stderr).strip().splitlines()
+    first = out[0] if out else "no answer"
+    if not first.startswith("BUILT"):
+        return first
+    run(["systemctl", "restart", "monolith-brain"], timeout=120)
+    if brain_ok():
+        return first + ", brain answers"
+    run([tool, "rollback"], user=True, timeout=120)
+    run(["systemctl", "restart", "monolith-brain"], timeout=120)
+    return first + ", but the brain did not answer, so the previous engine is back"
+
+
+def upd_searxng():
+    if not settings().get("searxng") or not docker():
+        return "off"
+    run(["docker", "pull", "-q", SX_IMAGE], timeout=1800)
+    img = run(["docker", "image", "inspect", "-f", "{{.Id}}", SX_IMAGE]).stdout.strip()
+    cur = run(["docker", "inspect", "-f", "{{.Image}}", SX_NAME]).stdout.strip()
+    if img and img == cur:
+        return "current"
+    return searxng(True)["msg"]
+
+
+def upd_browser():
+    py = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "browser", "venv", "bin", "python")
+    if not os.path.exists(py):
+        return "not installed"
+    before = run([py, "-m", "pip", "show", "playwright"]).stdout
+    run([py, "-m", "pip", "install", "-q", "--upgrade", "playwright"], timeout=3600)
+    after = run([py, "-m", "pip", "show", "playwright"]).stdout
+    if before == after:
+        return "current"
+    env = dict(os.environ, PLAYWRIGHT_BROWSERS_PATH=os.path.join(os.path.dirname(os.path.dirname(py)), "..", "ms-playwright"))
+    subprocess.run([os.path.join(os.path.dirname(py), "playwright"), "install", "--with-deps", "chromium"], capture_output=True, timeout=7200, env=env)
+    run(["systemctl", "restart", "monolith-browser"])
+    return "playwright updated"
+
+
+def upd_hf():
+    if not os.path.exists(os.path.join(UHOME, ".local", "bin", "pipx")) and not shutil.which("pipx"):
+        return "no pipx"
+    r = run(["pipx", "upgrade", "huggingface-hub"], user=True, timeout=1800)
+    return (r.stdout or r.stderr).strip().splitlines()[-1][:120] if (r.stdout or r.stderr).strip() else "done"
+
+
+def upd_apt():
+    held = [p for p in run(["dpkg-query", "-W", "-f", "${Package}\n"]).stdout.split() if HOLD.match(p)]
+    if held:  # the graphics driver and CUDA stay exactly as installed (V100 setup)
+        run(["apt-mark", "hold", *held])
+    env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+    subprocess.run(["apt-get", "update", "-q"], capture_output=True, timeout=1800, env=env)
+    r = subprocess.run(["apt-get", "-y", "-q", "-o", "Dpkg::Options::=--force-confold", "-o", "Dpkg::Options::=--force-confdef", "upgrade"],
+                       capture_output=True, text=True, timeout=7200, env=env)
+    m = re.search(r"(\d+) upgraded", r.stdout or "")
+    note = "%s packages updated" % (m.group(1) if m else "?")
+    if os.path.exists("/var/run/reboot-required"):
+        note += "; a restart is needed to finish (MONOLITH carries on downloads after it)"
+    return note + ("; %d driver/CUDA packages held" % len(held) if held else "")
+
+
+def upd_snaps():
+    r = run(["snap", "refresh"], timeout=3600)
+    return ((r.stdout or r.stderr).strip().splitlines() or ["current"])[-1][:120]
+
+
+def upd_webui():
+    if not settings_update().get("webui_nightly", True):
+        return "switched off"
+    tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "monolith-webui-update")
+    r = run([tool, "apply"], timeout=7200)
+    try:
+        return json.loads(r.stdout).get("msg", "done")
+    except ValueError:
+        return (r.stdout or r.stderr).strip()[-200:]
+
+
+def settings_update():
+    try:
+        return json.load(open(os.path.join(DATA, "state", "update-settings.json")))
+    except (OSError, ValueError):
+        return {}
+
+
+def update_all():
+    steps = [("Open WebUI", upd_webui), ("brain engine (llama.cpp)", upd_engine),
+             ("ComfyUI", lambda: comfyui_update()["msg"] if comfyui_installed() else "not installed"),
+             ("Hermes", lambda: hermes_update()["msg"] if os.path.exists(HERMES) else "not installed"),
+             ("SearXNG", upd_searxng), ("agents' browser", upd_browser), ("hf download tool", upd_hf),
+             ("system packages", upd_apt), ("snaps (Blender...)", upd_snaps)]
+    out = {"started": time.strftime("%Y-%m-%d %H:%M"), "results": {}}
+    for name, fn in steps:
+        try:
+            res = fn()
+        except SystemExit as e:
+            res = "skipped: %s" % e
+        except Exception as e:
+            res = "failed: %s: %s" % (type(e).__name__, str(e)[:200])
+        out["results"][name] = res
+        os.makedirs(os.path.dirname(AUTO), exist_ok=True)
+        with open(AUTO, "w") as f:
+            json.dump(dict(out, running=True), f, indent=1)
+    out["finished"] = time.strftime("%Y-%m-%d %H:%M")
+    with open(AUTO, "w") as f:
+        json.dump(out, f, indent=1)
+    chown(AUTO)
+    return out
+
+
 def state():
     s = settings()
     sx = {"on": bool(s.get("searxng")), "running": searxng_running(), "url": SX_URL}
@@ -442,6 +570,8 @@ def main(a):
         out = hermes_update()
     elif a[0] == "resume":
         out = resume_all()
+    elif a[0] == "update-all":
+        out = update_all()
     elif a[0] in ("comfyui", "blender") and a[1:] == ["on"] and not os.environ.get("MONO_ADDON_BG") and not (
             comfyui_installed() if a[0] == "comfyui" else blender_path()):
         out = background(a[0])  # first install: hours on a slow line, so it runs on its own

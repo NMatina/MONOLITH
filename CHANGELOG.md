@@ -1,5 +1,9 @@
 # Changelog
 
+## 6.7 (2026-12-12)
+
+- Brings in the base prompt's folder (6.6 needed the new updater to copy it) and applies it to every harness.
+
 ## 6.6 (2026-12-12)
 
 - **Fixed: agents could not write to the neural net.** This brain only takes fact status confirmed / archived / rejected (MONOLITH sent "active"), stores importance 0 to 100 (tools say 1 to 5, now scaled) and keeps neuron weights as whole numbers (MONOLITH sent decimals like 100.0). Remembering, forgetting (now "archived"), writing neurons and reinforcing all work again.

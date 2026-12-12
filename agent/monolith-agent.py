@@ -791,6 +791,38 @@ def picture_models():
     return "\n".join(f"{n}: {'READY' if m['ready'] else 'model not downloaded yet'} - {m.get('about', '')}" for n, (m, _) in ws.items())
 
 
+def _free_gpu_for_pictures():
+    """On a small card (under 16 GB) the brain and ComfyUI cannot both fit: unload the brain's models (the router loads them
+    again on the next chat) and wait for ComfyUI, which restarts by itself once the card has room."""
+    try:
+        mibs = [int(x) for x in subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                                               capture_output=True, text=True, timeout=20).stdout.split()]
+    except Exception:
+        return ""
+    if not mibs or max(mibs) >= 16000:
+        return ""
+    brain = "http://127.0.0.1:%s" % os.environ.get("MONOLITH_PORT", "18080")
+    freed = []
+    try:
+        with urllib.request.urlopen(brain + "/models", timeout=5) as r:
+            for m in json.load(r).get("data", []):
+                st = m.get("status") or {}
+                if (st.get("value") if isinstance(st, dict) else st) in ("loaded", "loading"):
+                    req = urllib.request.Request(brain + "/models/unload", data=json.dumps({"model": m["id"]}).encode(),
+                                                 headers={"Content-Type": "application/json"}, method="POST")
+                    urllib.request.urlopen(req, timeout=60).read()
+                    freed.append(m["id"])
+    except Exception:
+        pass
+    for _ in range(45):  # ComfyUI comes back within ~10 s of the card having room
+        try:
+            urllib.request.urlopen(COMFY + "/system_stats", timeout=3).read()
+            break
+        except Exception:
+            time.sleep(2)
+    return (" (freed the GPU for it: unloaded %s; the brain loads again on the next chat)" % ", ".join(freed)) if freed else ""
+
+
 def draw_image(prompt, width=None, height=None, steps=None, seed=None, negative="", recipe=""):
     """Draw a picture on this computer (ComfyUI). Returns where the PNG was saved (~/Pictures/MONOLITH). Describe the picture
     in detail: subject, setting, light, style, any text to put in it."""
@@ -815,6 +847,7 @@ def draw_image(prompt, width=None, height=None, steps=None, seed=None, negative=
             return vals.get(x[2:-2], x)
         return x
     graph = fill(w)
+    freed = _free_gpu_for_pictures()
     try:
         req = urllib.request.Request(COMFY + "/prompt", data=json.dumps({"prompt": graph, "client_id": "monolith-hands"}).encode(),
                                      headers={"Content-Type": "application/json"}, method="POST")
@@ -841,7 +874,7 @@ def draw_image(prompt, width=None, height=None, steps=None, seed=None, negative=
         imgs = [i for o in (h.get("outputs") or {}).values() for i in o.get("images", [])]
         if imgs:
             paths = [os.path.join(PICTURES, i.get("subfolder", ""), i["filename"]) for i in imgs]
-            return (f"drew {len(paths)} picture(s) with {meta.get('name')} in {int(time.time() - t0)}s (seed {vals['seed']}):\n" + "\n".join(paths))
+            return (f"drew {len(paths)} picture(s) with {meta.get('name')} in {int(time.time() - t0)}s (seed {vals['seed']}){freed}:\n" + "\n".join(paths))
     return f"still drawing after 30 minutes (ComfyUI job {pid}); look in {PICTURES} later"
 
 
@@ -927,6 +960,8 @@ DOING = {"run_command", "write_file", "edit_file", "move_path", "copy_path", "ma
          "browser_click", "browser_type", "browser_key", "fetch_url", "web_search", "draw_image", "blender_run", "swarm_start", "monolith_do"}
 QUIET_CMDS = {"ls", "cat", "pwd", "echo", "head", "tail", "grep", "find", "df", "du", "free", "whoami", "date", "which", "ps", "wc",
               "true", "cd", "file", "stat", "uptime", "id", "env", "printenv", "history", "clear"}
+FAILED = re.compile(r"^(ERROR|HELD|NOT RUN|refused|timed out|exit [1-9]|ComfyUI is not answering|ComfyUI refused|the picture failed|"
+                    r"no picture model|unknown tool|could not|memory is not reachable|the studio is switched off|no skill)", re.I)
 STOP = {"the", "a", "an", "of", "for", "to", "in", "on", "and", "or", "how", "what", "is", "best", "with", "my", "near", "vs"}
 
 
@@ -1095,10 +1130,12 @@ def skill_detect(announce=False):
     if not note:
         return ""
     c = note[0]
-    return ("\n\n[MONOLITH skills] This is the %dth time this has been done: %s\nAsk the user now, in one line: "
+    n = c["count"]
+    nth = "%d%s" % (n, "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th"))
+    return ("\n\n[MONOLITH skills] This is the %s time this has been done: %s\nAsk the user now, in one line: "
             "\"I've done this %d times - should I make a skill for it?\" Then call skill_answer {\"id\": \"%s\", \"answer\": "
             "\"yes\" | \"not now\" | \"never\"}. On yes, skill_answer tells you how to write it."
-            % (c["count"], _human_pattern(c["pattern"]), c["count"], c["id"]))
+            % (nth, _human_pattern(c["pattern"]), c["count"], c["id"]))
 
 
 def _human_pattern(p):
@@ -1406,7 +1443,7 @@ def call(name, args):
         out = str(fn(**kw))
     except Exception as e:
         return f"ERROR in {name}: {type(e).__name__}: {e}"
-    if not out.startswith(("ERROR", "HELD", "refused")):
+    if not FAILED.match(out):
         out += log_action(name, kw)
     return out
 

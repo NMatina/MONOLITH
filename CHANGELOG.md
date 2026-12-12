@@ -1,5 +1,10 @@
 # Changelog
 
+## 7.2 (2026-12-12)
+
+- Pictures on the 6 GB card: ComfyUI could not even start while the brain held the GPU (it crash-looped). Before drawing on a card under 16 GB, MONOLITH now unloads the brain's models (the router loads them again on the next chat), waits for ComfyUI to come back, and says so in the result.
+- Skills: failed actions (errors, held, non-zero exits, pictures that failed) no longer count toward "done 3 times". "3rd", not "3th".
+
 ## 7.1 (2026-12-12)
 
 - ComfyUI on a small GPU: the first Z-Image picture ran out of GPU memory on the 6 GB RTX 3050 (shared with the brain; the text encoder alone is ~8 GB). ComfyUI now starts with --lowvram (weights move between GPU and RAM) when the biggest card is under 16 GB, and at full speed on big cards (the V100S). The service is rewritten when the cards change, on every ComfyUI update.

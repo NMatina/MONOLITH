@@ -26,6 +26,8 @@ ok "twice is not enough" '[ -z "$(py "print(a.skill_detect(announce=True))")" ]'
 $A call run_command '{"command":"uname -a"}' > "$T/o1"
 $A call run_command '{"command":"hostname"}' > "$T/o2"
 ok "the 3rd time, the agent is told to ask" 'grep -q "should I make a skill" "$T/o2"'
+ok "it says 3rd, not 3th" 'grep -q "the 3rd time" "$T/o2"'
+ok "failed actions do not count" 'n=$(wc -l < "$L"); $A call run_command "{\"command\":\"ls /no-such-folder-x\"}" >/dev/null; [ "$(wc -l < "$L")" = "$n" ]'
 ok "it names the run of actions" 'grep -q "uname" "$T/o2" && grep -q "hostname" "$T/o2"'
 ok "asked only once" '[ -z "$(py "print(a.skill_detect(announce=True))")" ]'
 CID=$(py "import json;c=json.load(open('$MONO_DATA/state/agent/skill-candidates.json'));print([k for k,v in c.items() if v['status']=='pending' and '>' in v['pattern']][0])")

@@ -1,5 +1,9 @@
 # Changelog
 
+## 6.8 (2026-12-12)
+
+- This brain refuses in-place changes to a neuron's text, title or tags (its re-embedding trigger). So a text edit now makes a new version of the neuron, carries its synapses over and marks the old one superseded (the neural map follows it), and finishing an agenda item marks it superseded instead of editing its tags. A repeating item gets its next occurrence as a new item.
+
 ## 6.7 (2026-12-12)
 
 - Brings in the base prompt's folder (6.6 needed the new updater to copy it) and applies it to every harness.

@@ -289,9 +289,31 @@ def write_neuron(b):
         row["weight"] = int(round(float(row["weight"])))
     if isinstance(row.get("tags"), str):
         row["tags"] = [t.strip() for t in row["tags"].split(",") if t.strip()]
-    if slug and rest("doctrine_neural?select=slug&slug=eq.%s" % _q(slug)):
-        out = _tolerant("doctrine_neural?slug=eq.%s" % _q(slug), "PATCH", row)
-        return {"changed": slug, "row": (out or [{}])[0].get("title")}
+    cur = rest("doctrine_neural?select=*&slug=eq.%s" % _q(slug)) if slug else []
+    if cur:
+        cur = cur[0]
+        light = {k: v for k, v in row.items() if k in ("weight", "status", "nick_priority", "summary_tldr")}
+        heavy = {k: v for k, v in row.items() if k not in light}
+        if not heavy:
+            _tolerant("doctrine_neural?slug=eq.%s" % _q(slug), "PATCH", light)
+            return {"changed": slug}
+        # text changes: this brain keeps history, so the new text is a new version and the old one points to it
+        new = {k: cur.get(k) for k in ("title", "short", "long", "kind", "weight", "tags", "nick_priority", "mandatory_at_boot") if cur.get(k) is not None}
+        new.update(row)
+        base = re.sub(r"-v\d+$", "", slug)
+        n = 2
+        while rest("doctrine_neural?select=slug&slug=eq.%s" % _q("%s-v%d" % (base, n))):
+            n += 1
+        new.update(slug="%s-v%d" % (base, n), status="active")
+        _tolerant("doctrine_neural", "POST", new)
+        _tolerant("doctrine_neural?slug=eq.%s" % _q(slug), "PATCH", {"status": "superseded", "superseded_by_slug": new["slug"]})
+        for e in edges_of([slug]):  # carry the synapses over
+            try:
+                link({"from": new["slug"] if e["from_slug"] == slug else e["from_slug"], "to": new["slug"] if e["to_slug"] == slug else e["to_slug"],
+                      "type": e.get("edge_type") or "relates_to", "weight": e.get("weight") or 1, "note": e.get("note")})
+            except Exception:
+                pass
+        return {"changed": slug, "new_version": new["slug"]}
     if not row.get("title"):
         raise ValueError("a new neuron needs a title")
     slug = slug or _slugify(row["title"])
@@ -439,7 +461,7 @@ def agenda_items(include_done=False):
     out = []
     for r in rows:
         tags = r.get("tags") or []
-        if (_tag(tags, "done") or (r.get("status") or "active") in DEAD) and not include_done:
+        if (r.get("status") or "active") in DEAD and not include_done:
             continue
         due = _tag(tags, "due")
         r["due"] = due
@@ -498,19 +520,21 @@ def _bump_due(due, rep):
 
 def agenda_done(b):
     slug = b.get("slug")
-    rows = rest("doctrine_neural?select=slug,tags&slug=eq.%s" % _q(slug)) or []
+    rows = rest("doctrine_neural?select=slug,title,short,long,tags&slug=eq.%s" % _q(slug)) or []
     if not rows:
         raise ValueError("no agenda item %r" % slug)
-    tags = rows[0].get("tags") or []
+    r = rows[0]
+    tags = r.get("tags") or []
     rep, due = _tag(tags, "repeat"), _tag(tags, "due")
-    if rep and due:  # repeating: move to the next time instead of closing it
-        nxt = _bump_due(_parse_due(due), rep)
-        tags = [t for t in tags if not t.startswith("due:")] + ["due:" + nxt.isoformat(timespec="minutes")]
-        _tolerant("doctrine_neural?slug=eq.%s" % _q(slug), "PATCH", {"tags": tags, "weight": due_weight(nxt), "mandatory_at_boot": False})
-        return {"next": nxt.isoformat(timespec="minutes")}
-    tags = tags + ["done:" + _now().isoformat(timespec="minutes")]
-    _tolerant("doctrine_neural?slug=eq.%s" % _q(slug), "PATCH", {"tags": tags, "weight": 0, "mandatory_at_boot": False})
-    return {"done": slug}
+    nxt = None
+    if rep and due:  # repeating: the next one becomes a new item
+        nd = _bump_due(_parse_due(due), rep)
+        nxt = agenda_add({"title": r["title"], "due": nd.strftime("%Y-%m-%d %H:%M"), "repeat": rep, "notes": r.get("long") or ""})["added"]
+    patch = {"status": "superseded", "weight": 0, "mandatory_at_boot": False, "summary_tldr": "done " + _now().isoformat(timespec="minutes")}
+    if nxt:
+        patch["superseded_by_slug"] = nxt
+    _tolerant("doctrine_neural?slug=eq.%s" % _q(slug), "PATCH", patch)
+    return {"done": slug, "next": nxt}
 
 
 def secrets_hex():

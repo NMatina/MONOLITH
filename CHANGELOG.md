@@ -1,5 +1,9 @@
 # Changelog
 
+## 6.4 (2026-12-12)
+
+- Engine builds are self-contained (static libraries): newer llama.cpp releases put part of llama-server in a shared library, and after the build folder was moved into place the brain could not find it. The first nightly engine update caught this, rolled back by itself, and the brain kept running.
+
 ## 6.3 (2026-12-12)
 
 - Open WebUI installed on a version tag (like `:v0.13.5`) now moves to the newest release tag (keeping variants like `-cuda`); before, it re-pulled the same old tag and said "already the newest".

@@ -56,7 +56,7 @@ build)
     fi
     cd "$SRC"
     rm -rf build.new
-    cmake -B build.new -DGGML_CUDA=ON -DCMAKE_CUDA_COMPILER="$NVCC" -DCMAKE_CUDA_ARCHITECTURES="$ARCHS" -DCMAKE_BUILD_TYPE=Release >/dev/null
+    cmake -B build.new -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON -DGGML_CUDA=ON -DCMAKE_CUDA_COMPILER="$NVCC" -DCMAKE_CUDA_ARCHITECTURES="$ARCHS" -DCMAKE_BUILD_TYPE=Release >/dev/null
     cmake --build build.new -j "$(nproc)" --target llama-server llama-bench 2>&1 | grep -E "error" | tail -5 || true
     [ -x build.new/bin/llama-server ] || { echo "the build failed; the old engine is untouched"; exit 1; }
     echo "$ARCHS" > build.new/.monolith-archs

@@ -60,13 +60,14 @@ build)
     cmake --build build.new -j "$(nproc)" --target llama-server llama-bench 2>&1 | grep -E "error" | tail -5 || true
     [ -x build.new/bin/llama-server ] || { echo "the build failed; the old engine is untouched"; exit 1; }
     echo "$ARCHS" > build.new/.monolith-archs
+    echo "$TAG" > build.new/.monolith-tag
     rm -rf build.old; [ -d build ] && mv build build.old; mv build.new build
     echo "built $TAG for compute $ARCHS (the old build is in build.old)"
     sudo -n systemctl restart monolith-brain 2>/dev/null && echo "brain restarted" || echo "now run: monolith restart"
     ;;
 update)
     LATEST=$(git ls-remote --tags --refs https://github.com/ggml-org/llama.cpp.git 'b*' | sed 's#.*refs/tags/##' | grep -E '^b[0-9]+$' | sort -V | tail -1)
-    NOW=$(git -C "$SRC" describe --tags --exact-match 2>/dev/null || echo none)
+    NOW=$(cat "$SRC/build/.monolith-tag" 2>/dev/null || echo none)   # the release the running build was made from
     [ -n "$LATEST" ] || { echo "CURRENT could not reach GitHub"; exit 0; }
     if [ "$LATEST" = "$NOW" ]; then echo "CURRENT $NOW"; exit 0; fi
     if "$0" build --tag "$LATEST" >/tmp/monolith-engine-update.log 2>&1; then echo "BUILT $NOW -> $LATEST"

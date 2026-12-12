@@ -1,5 +1,9 @@
 # Changelog
 
+## 6.5 (2026-12-12)
+
+- The engine update compares against the release the running build was made from (recorded in the build), not the source checkout, so a rolled-back build gets rebuilt the next night.
+
 ## 6.4 (2026-12-12)
 
 - Engine builds are self-contained (static libraries): newer llama.cpp releases put part of llama-server in a shared library, and after the build folder was moved into place the brain could not find it. The first nightly engine update caught this, rolled back by itself, and the brain kept running.

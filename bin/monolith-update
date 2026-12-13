@@ -121,6 +121,10 @@ deploy() {
     for u in monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor monolith-harness monolith-memory monolith-browser monolith-engines; do
         systemctl is-enabled -q "$u" 2>/dev/null && systemctl restart "$u"
     done
+    # ENGINE BOOST (7.3): the gate and the PolyStrata servers pick up new code too (only the ones running)
+    for u in monolith-gate $(systemctl list-units --plain --no-legend --state=active 'monolith-strata@*' 2>/dev/null | awk '{print $1}'); do
+        systemctl is-active -q "$u" 2>/dev/null && systemctl restart "$u"
+    done
     # the dashboard's Terminal tab (new in 3.4): installs ttyd the first time
     [ -x "$PREFIX/tools/monolith-term-setup" ] && "$PREFIX/tools/monolith-term-setup" >>"$LOG" 2>&1 || true
     # memory for every harness (new in 4.0): copies the key from Open WebUI once, installs the skill, runs the service

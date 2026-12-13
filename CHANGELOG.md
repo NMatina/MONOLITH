@@ -1,5 +1,10 @@
 # Changelog
 
+## 7.8 (2026-12-12)
+
+- ENGINE BOOST on small cards: PolyStrata keeps 1.8 GB free on cards under 8 GB (1.2 GB under 12 GB), so a long prompt's buffers fit ("no VRAM for a prompt's buffers" on the 6 GB card made the first race fail).
+- Updates restart the gate and running PolyStrata servers.
+
 ## 7.7 (2026-12-12)
 
 - Open WebUI 0.14 keeps one database row per setting; the image link now handles that layout as well as the old one (no restart needed on 0.14).

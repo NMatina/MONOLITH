@@ -114,6 +114,21 @@ ok "Inkling 2 Mini is recognised" 'plan "$T/m/Inkling-2-Mini-UD-Q8_K_XL.gguf" | 
 ok "models PolyStrata does not run stay on llama.cpp" '[ "$(plan "$G")" = None ]'
 ok "status lists every slot and what can serve it" 'python3 tools/monolith-strata status | python3 -c "import json,sys;d=json.load(sys.stdin);assert d[\"slots\"][\"monolith-high\"][\"polystrata\"] and not d[\"slots\"][\"monolith-low\"][\"polystrata\"]"'
 ok "the brain moves behind the gate only while it is on" 'grep -q "gate-on" bin/monolith-brain && grep -q "MONOLITH_ENGINE_PORT:-18081" bin/monolith-brain && sh -n bin/monolith-brain'
+FIT=$(python3 - "$T" <<'PY'
+import importlib.machinery as m, importlib.util as u, json, sys
+T = sys.argv[1]
+l = m.SourceFileLoader("s", "tools/monolith-strata"); sp = u.spec_from_loader("s", l); s = u.module_from_spec(sp); l.exec_module(s)
+p = T + "/fit.json"
+json.dump({"args": ["--foo"]}, open(p, "w"))
+s.nvidia = lambda: "NVIDIA GeForce RTX 3050, 595.112.07, 6144 MiB"
+a = s.fit_card(p); b = s.fit_card(p)
+json.dump({"args": []}, open(p + "2", "w"))
+s.nvidia = lambda: "Tesla V100S-PCIE-32GB, 595.112.07, 32768 MiB\nTesla V100S-PCIE-32GB, 595.112.07, 32768 MiB"
+c = s.fit_card(p + "2")
+print(a, b, c, json.load(open(p))["args"])
+PY
+)
+ok "a small card keeps room for long prompts (once, big cards untouched)" '[ "$FIT" = "1800 None None ['"'"'--foo'"'"', '"'"'--vram-reserve-mib'"'"', '"'"'1800'"'"']" ]'
 ok "the add-on manager has the switch" 'python3 -m py_compile tools/monolith-addons && grep -q "strata on|off|auto" tools/monolith-addons'
 ok "the dashboard has the panel" 'grep -q "ENGINE BOOST" dashboard/monolith-dashboard.py && python3 -m py_compile dashboard/monolith-dashboard.py'
 kill $FG $FL $FS 2>/dev/null; wait 2>/dev/null

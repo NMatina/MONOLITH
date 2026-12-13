@@ -470,10 +470,33 @@ def gate():
 
 
 # ------------------------------------------------------------------ PolyStrata servers
+def fit_card(cfg_path):
+    """On a small card PolyStrata's default (700 MiB left free) leaves no room for a long prompt's buffers
+    ("no VRAM for a prompt's buffers"): keep more free there. A number already in the config is left alone."""
+    try:
+        mibs = [int(re.findall(r"(\d+)\s*MiB", ln)[-1]) for ln in nvidia().splitlines() if "MiB" in ln]
+        cfg = jload(cfg_path, None)
+    except (IndexError, ValueError):
+        return None
+    if not mibs or not isinstance(cfg, dict):
+        return None
+    args = cfg.get("args") if isinstance(cfg.get("args"), list) else []
+    if "--vram-reserve-mib" in args:
+        return None
+    card = min(mibs)
+    want = os.environ.get("MONOLITH_STRATA_RESERVE") or ("1800" if card < 8192 else "1200" if card < 12288 else "")
+    if not want:
+        return None
+    cfg["args"] = args + ["--vram-reserve-mib", str(want)]
+    jsave(cfg_path, cfg)
+    return int(want)
+
+
 def serve(alias):
     m = (jload(STATE, {}).get("models") or {}).get(alias)
     if not m or not m.get("ready"):
         sys.exit("PolyStrata is not set up for %s (monolith-strata install)" % alias)
+    fit_card(m["config"])
     py = os.path.join(APP, "terminal", ".venv", "bin", "python")
     server = os.path.join(APP, "terminal", "serve", "server.py")
     args = [py, server, "--engine", "strata", "--config", m["config"], "--port", str(m["port"]), "--lazy",

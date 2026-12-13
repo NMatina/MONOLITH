@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 7.2 · 2026-12-12"
-RELEASE = "7.2"
+VERSION = "MONOLITH 7.3 · 2026-12-12"
+RELEASE = "7.3"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -2401,7 +2401,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 7.2">7.2</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 7.3">7.3</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2503,6 +2503,11 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <label class=g><input type=checkbox id=wu-night style="flex:none;width:auto" onchange="wuSet('webui_nightly',this.checked)"> incl. Open WebUI</label>
 <button onclick="wuGo()">⬆ Update everything now</button>
 <div class=g id=wu-list style="flex-basis:100%;font-size:.85em;margin-top:.3em"></div></div>
+<div class=hchat id=hboost style="margin-top:.5em;border-color:#f0883e;background:rgba(240,136,62,.07);flex-wrap:wrap"><b style="color:#ffa657">⚡ ENGINE BOOST</b><span class=g>PolyStrata (Strata engine) beside llama.cpp</span>
+<span id=sb-modes><button data-m=off onclick="sbSet('off')" title="No gate: llama.cpp answers everything, exactly as before">Off</button><button data-m=on onclick="sbSet('on')" title="Every slot PolyStrata can serve goes to PolyStrata">On</button><button data-m=auto onclick="sbSet('auto')" title="A slot goes to PolyStrata only where a race on THIS computer showed it faster with right answers; anything it can't handle (images, other models) stays on llama.cpp">Auto</button></span>
+<button id=sb-install onclick="sbSet('install')" title="Download PolyStrata's latest release and set it up for every slot it can serve (uses your model files in place)">⬇ Install</button>
+<button id=sb-race onclick="sbSet('race')" title="Measure both engines on the same prompt now (a few minutes). Auto also races by itself when the hardware, an engine or a model changes, while the brain is idle">🏁 Race now</button>
+<div id=sb-info style="flex-basis:100%;margin-top:.3em;font-size:.88em" class=g>checking…</div></div>
 <div class=hchat id=haddons style="margin-top:.5em;border-color:#a371f7;background:rgba(163,113,247,.07)"><b style="color:#d2a8ff">ADD-ONS</b>
 <button id=ha-searxng onclick="haSet('searxng')" title="Private web search for the agent, Hermes and Open WebUI">🔎 Web search (SearXNG)</button>
 <button id=ha-hermes onclick="haSet('hermes')" title="Nous Research's agent: tools, memory, skills, on your own brain">⚕ Hermes agent</button>
@@ -2606,7 +2611,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">7.2</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">7.3</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2735,6 +2740,21 @@ const sg=document.getElementById('sk-sugg');if(sg)sg.innerHTML=(r.suggestions||[
 const l=document.getElementById('sk-list');if(l)l.innerHTML=(r.skills||[]).map(k=>`<div><b>${esc(k.name)}</b> <span class=g>v${esc(k.version)}${k.builtin?' · built in':''}</span> ${esc(k.description)}</div>`).join('')||'<span class=g>no skills yet</span>'}catch(e){}}
 async function skAns(id,answer){const r=await hhPost('/skills/answer',{id,answer});toast(r.msg);skLoad()}
 setTimeout(skLoad,2700);setInterval(skLoad,60000);
+var SB=null;
+async function sbLoad(){try{SB=await fetch('/strata/state').then(r=>r.json())}catch(e){return}if(!SB)return;
+document.querySelectorAll('#sb-modes button').forEach(b=>{b.style.outline=b.dataset.m===SB.mode?'2px solid #ffa657':'';b.disabled=!SB.installed&&b.dataset.m!=='off'});
+const ib=document.getElementById('sb-install');ib.textContent=SB.installing?'⏳ installing…':SB.installed?'⟳ Re-set up':'⬇ Install';ib.classList.toggle('busy',!!SB.installing);
+document.getElementById('sb-race').classList.toggle('busy',!!SB.racing);document.getElementById('sb-race').disabled=!SB.installed||SB.mode==='off';
+const rows=[];for(const [a,sl] of Object.entries(SB.slots||{})){const m=(SB.models||{})[a],r=(SB.races||{})[a];
+let line=`<b>${esc(a)}</b>: `+(m&&m.ready?'PolyStrata ready':sl.polystrata?'PolyStrata can serve it (install)':'llama.cpp only (PolyStrata does not run this model)');
+if(r&&r.llama)line+=` · race ${esc(r.when)}: llama.cpp ${r.llama.prefill}/${r.llama.decode} tok/s, PolyStrata ${r.strata.prefill}/${r.strata.decode} tok/s (read/write) → <b style="color:${r.winner==='strata'?'#3fb950':'#d29922'}">${r.winner==='strata'?'PolyStrata':'llama.cpp'}</b> <span class=g>(${esc(r.why)})</span>`;
+else if(m&&m.ready&&SB.mode==='auto')line+=' · not raced yet: llama.cpp answers until a race shows PolyStrata is faster';rows.push(line)}
+const g=SB.gate_stats||{};const last=g.last?` · last request → ${g.last.engine==='strata'?'PolyStrata':'llama.cpp'} (${esc(g.last.why)})`:'';
+document.getElementById('sb-info').innerHTML=(SB.version?`PolyStrata ${esc(SB.version)} · `:'')+`mode <b>${esc((SB.mode||'off').toUpperCase())}</b>`+(SB.mode!=='off'?` · served: llama.cpp ${g.llama||0}, PolyStrata ${g.strata||0}${g.fallbacks?', fallbacks '+g.fallbacks:''}${last}`:'')+'<br>'+rows.join('<br>')+(Object.keys(SB.skipped||{}).length?'<br><span class=g>not set up: '+Object.entries(SB.skipped).map(([a,w])=>esc(a)+' ('+esc(w)+')').join(', ')+'</span>':'')}
+async function sbSet(m){if(m==='install'&&!confirm('Install PolyStrata now? It downloads its engine (about 1 GB) and checks your model files in place (no copies). Takes a while; the dashboard shows progress.'))return;
+toast(m==='race'?'🏁 starting the race…':m==='install'?'⏳ installing PolyStrata…':'⚡ engine boost → '+m.toUpperCase()+'…');
+const r=await hhPost('/strata/set',{m});toast(r.msg||'done');sbLoad()}
+setTimeout(sbLoad,3100);setInterval(sbLoad,30000);
 async function bpLoad(){try{const r=await fetch('/prompt/state').then(r=>r.json());const t=document.getElementById('bp-text');if(t&&document.activeElement!==t)t.value=r.text||'';const n=document.getElementById('bp-note');if(n&&r.custom)n.textContent='your own version (saved in ~/.config/monolith/base-prompt.md), told to every model and harness first'}catch(e){}}
 async function bpSave(){const r=await hhPost('/prompt/set',{text:document.getElementById('bp-text').value});toast(r.msg);bpLoad()}
 async function bpReset(){if(!confirm("Go back to MONOLITH's own base prompt?"))return;const r=await hhPost('/prompt/set',{reset:true});toast(r.msg);bpLoad()}
@@ -7699,6 +7719,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(wst(), default=str))
         if u.path == "/prompt/state":
             return self.send(json.dumps(prompt_state()))
+        if u.path == "/strata/state":
+            return self.send(json.dumps(addons_call("strata", "state", timeout=150), default=str))
         if u.path == "/skills/state":
             return self.send(json.dumps(skills_state(), default=str))
         if u.path == "/swarm/state":
@@ -7818,6 +7840,14 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(studio_draw(body)))
         if u == "/prompt/set":
             return self.send(json.dumps(prompt_set(body)))
+        if u == "/strata/set":
+            m = str(body.get("m", ""))
+            act = {"off": "off", "on": "force", "auto": "auto", "install": "on", "race": "race", "update": "update"}.get(m)
+            if not act:
+                return self.send(json.dumps({"msg": "unknown choice"}))
+            with ADDONS_LOCK:
+                r = addons_call("strata", act, timeout=600)
+            return self.send(json.dumps({"msg": r.get("msg") or r.get("error") or "done"}))
         if u == "/skills/answer":
             return self.send(json.dumps(skills_answer(body)))
         if u == "/swarm/start":

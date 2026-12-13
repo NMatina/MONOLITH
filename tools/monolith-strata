@@ -1,0 +1,715 @@
+#!/usr/bin/python3 -I
+"""MONOLITH engine boost: PolyStrata (the Strata engine) beside llama.cpp, with an Off / On / Auto switch.
+
+  monolith-strata status             JSON: mode, install, the slots PolyStrata can serve, race results, gate counters
+  monolith-strata install            (as the MONOLITH user) PolyStrata's latest release, set up for every slot it can serve
+  monolith-strata update             the same, moving to PolyStrata's newest release
+  monolith-strata gate               the engine gate on MONOLITH's brain port (the monolith-gate service runs this)
+  monolith-strata serve SLOT         one PolyStrata server for one slot (the monolith-strata@SLOT services run this)
+  monolith-strata free-llama [SLOT]  unload llama.cpp's models and every other PolyStrata model (run before a PolyStrata load)
+  monolith-strata free-strata        unload every PolyStrata model (run before llama.cpp needs the card)
+  monolith-strata race [SLOT]        measure both engines on the same prompt; Auto follows the result
+  monolith-strata auto-race          race only what needs it (new hardware, engine or model), only when the brain is idle
+
+Modes (set from the dashboard, kept in ~/.config/monolith/strata.json):
+  off   no gate at all: llama.cpp serves the brain port exactly as before
+  on    every slot PolyStrata can serve goes to PolyStrata; everything else to llama.cpp
+  auto  a slot goes to PolyStrata only when a race on THIS computer showed it faster at the same answers, the race is
+        still valid (same GPUs, driver, engines and model file) and the request is one PolyStrata handles; else llama.cpp
+"""
+import hashlib, http.client, json, os, re, socket, subprocess, sys, threading, time, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOME = os.path.expanduser("~")
+CFG_DIR = os.environ.get("MONOLITH_CONFIG_DIR") or os.path.join(HOME, ".config", "monolith")
+DATA = os.environ.get("MONO_DATA") or os.path.join(HOME, "monolith")
+APP = os.environ.get("MONOLITH_STRATA_APP") or os.path.join(DATA, "apps", "PolyStrata")
+REPO = "https://github.com/simplexai-labs/PolyStrata"
+RELEASES = "https://api.github.com/repos/simplexai-labs/PolyStrata/releases/latest"
+MODE_FILE = os.path.join(CFG_DIR, "strata.json")
+GATE_FLAG = os.path.join(CFG_DIR, "gate-on")
+STATE = os.path.join(DATA, "state", "strata.json")
+GATE_STATS = os.path.join(DATA, "state", "strata-gate.json")
+LOGS = os.path.join(DATA, "logs")
+SELF = os.path.realpath(__file__)
+
+CHAT_PATHS = {"/v1/chat/completions", "/chat/completions", "/v1/completions", "/completions", "/v1/messages",
+              "/v1/responses", "/completion"}
+HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding",
+       "upgrade", "host", "content-length"}
+STRATA_BASE_PORT = 18090
+WIN = 0.90          # Auto: PolyStrata must finish a typical turn in at most 90% of llama.cpp's time
+TURN = (3000, 400)  # a typical turn: prompt tokens read, tokens written
+IDLE_FOR_RACE = 600
+RACE_MAX_AGE = 30 * 86400
+
+
+# ------------------------------------------------------------------ small helpers
+def env_file():
+    """MONOLITH's settings (monolith.env, KEY=VALUE lines)."""
+    out = {}
+    try:
+        for line in open(os.path.join(CFG_DIR, "monolith.env")):
+            m = re.match(r'^\s*([A-Z_][A-Z0-9_]*)=(.*)$', line)
+            if m:
+                out[m.group(1)] = m.group(2).strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+def ports():
+    e = env_file()
+    gate = int(os.environ.get("MONOLITH_GATE_PORT") or e.get("MONOLITH_PORT") or 18080)
+    engine = int(os.environ.get("MONOLITH_ENGINE_PORT") or e.get("MONOLITH_ENGINE_PORT") or 18081)
+    return gate, engine
+
+
+def jload(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def jsave(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = "%s.%d" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=1)
+    os.replace(tmp, path)
+
+
+_mode_cache = {"t": 0, "v": "off", "m": None}
+
+
+def mode():
+    """off / on / auto, re-read when the file changes (the dashboard writes it)."""
+    try:
+        m = os.path.getmtime(MODE_FILE)
+    except OSError:
+        return "off"
+    if m != _mode_cache["m"]:
+        v = jload(MODE_FILE, {}).get("mode", "off")
+        _mode_cache.update(m=m, v=v if v in ("off", "on", "auto") else "off")
+    return _mode_cache["v"]
+
+
+_state_cache = {"m": None, "v": {}}
+
+
+def state():
+    try:
+        m = os.path.getmtime(STATE)
+    except OSError:
+        return {}
+    if m != _state_cache["m"]:
+        _state_cache.update(m=m, v=jload(STATE, {}))
+    return _state_cache["v"]
+
+
+def http_json(method, port, path, body=None, timeout=10):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    data = json.dumps(body).encode() if body is not None else None
+    c.request(method, path, body=data, headers={"Content-Type": "application/json"} if data is not None else {})
+    r = c.getresponse()
+    raw = r.read()
+    c.close()
+    try:
+        return r.status, json.loads(raw or b"{}")
+    except ValueError:
+        return r.status, {"raw": raw[:400].decode("utf-8", "replace")}
+
+
+def slots():
+    """The brain's slots from models.ini: {alias: {"model": path, "args": {...}}}; single-model mode gives one slot."""
+    out, cur = {}, None
+    try:
+        for line in open(os.path.join(CFG_DIR, "models.ini")):
+            line = line.strip()
+            m = re.match(r"^\[(.+)\]$", line)
+            if m:
+                cur = m.group(1) if m.group(1) != "*" else None
+                if cur:
+                    out[cur] = {"args": {}}
+                continue
+            m = re.match(r"^([A-Za-z0-9_.-]+)\s*=\s*(.*)$", line)
+            if cur and m:
+                if m.group(1) == "model":
+                    out[cur]["model"] = m.group(2).strip()
+                else:
+                    out[cur]["args"][m.group(1)] = m.group(2).strip()
+    except OSError:
+        pass
+    out = {k: v for k, v in out.items() if v.get("model")}
+    if not out:
+        e = env_file()
+        if e.get("MONOLITH_MODEL"):
+            out[e.get("MONOLITH_ALIAS") or "qwen4"] = {"model": e["MONOLITH_MODEL"].replace("$HOME", HOME), "args": {}}
+    return out
+
+
+QWEN4_TIERS = ("UD-IQ2_XS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-IQ4_XS", "UD-Q4_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL")
+
+
+def plan_for(path):
+    """How PolyStrata can serve a model file: (family, setup args) or None when it cannot."""
+    name = os.path.basename(path)
+    folder = os.path.dirname(path)
+    if re.search(r"Qwen4-35B-A3B", name, re.I) and not re.search(r"GSQ|RCO", name, re.I):
+        tier = next((t for t in QWEN4_TIERS if ("-%s-0000" % t) in name), None)
+        if tier and re.search(r"^Qwen4-35B-A3B-%s-00001-of-00002\.gguf$" % re.escape(tier), name):
+            return "qwen4", ["--family", "qwen4", "--gguf-dir", folder, "--model", tier]
+        return "qwen4", ["--family", "qwen4", "--custom-gguf", folder if re.search(r"-0000\d-of-", name) else path]
+    if re.search(r"Inkling-2-Mini", name, re.I):
+        return "inkling", ["--family", "inkling", "--custom-gguf", path]
+    return None
+
+
+def nvidia():
+    try:
+        return subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader"],
+                              capture_output=True, text=True, timeout=20).stdout.strip()
+    except Exception:
+        return ""
+
+
+def fingerprint(alias):
+    """What a race result depends on: the cards and driver, both engines' versions, the model file and its flags."""
+    s = slots().get(alias, {})
+    path = s.get("model", "")
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        size = 0
+    llama = ""
+    try:
+        llama = open(os.path.join(HOME, "engines", "llama.cpp", "build", ".monolith-tag")).read().strip()
+    except OSError:
+        pass
+    strata = ""
+    try:
+        strata = subprocess.run(["git", "-C", APP, "describe", "--tags", "--always"], capture_output=True, text=True,
+                                timeout=10).stdout.strip()
+    except Exception:
+        pass
+    raw = json.dumps([nvidia(), llama, strata, path, size, s.get("args", {})], sort_keys=True)
+    return hashlib.sha1(raw.encode()).hexdigest()[:16]
+
+
+def has_images(req):
+    for m in req.get("messages") or []:
+        c = m.get("content") if isinstance(m, dict) else None
+        if isinstance(c, list) and any(isinstance(p, dict) and p.get("type") in ("image_url", "input_image", "image")
+                                       for p in c):
+            return True
+    return False
+
+
+# ------------------------------------------------------------------ the decision
+def pick(alias, req, forced=None):
+    """("strata"|"llama", why) for one request."""
+    st = state()
+    m = (st.get("models") or {}).get(alias)
+    if forced in ("llama", "strata"):
+        if forced == "strata" and not (m and m.get("ready")):
+            return "llama", "PolyStrata cannot serve %s" % alias
+        return forced, "forced by the caller"
+    md = mode()
+    if md == "off":
+        return "llama", "engine boost is off"
+    if not m or not m.get("ready"):
+        return "llama", "PolyStrata does not serve %s" % (alias or "this model")
+    if has_images(req) and not m.get("vision"):
+        return "llama", "the request has images (PolyStrata here is set up without vision)"
+    if time.time() < DOWN.get(alias, 0):
+        return "llama", "PolyStrata failed a moment ago"
+    if md == "on":
+        return "strata", "engine boost is on"
+    r = (st.get("races") or {}).get(alias)
+    if not r:
+        return "llama", "auto: no race yet on this computer"
+    if r.get("fingerprint") != FP.get(alias):
+        return "llama", "auto: the last race was on other hardware, engines or model file"
+    if time.time() - r.get("at", 0) > RACE_MAX_AGE:
+        return "llama", "auto: the last race is over 30 days old"
+    if r.get("winner") != "strata":
+        return "llama", "auto: llama.cpp won the race (%s)" % r.get("why", "")
+    return "strata", "auto: PolyStrata won the race (%s)" % r.get("why", "")
+
+
+FP = {}          # alias -> fingerprint, refreshed by the gate every minute
+DOWN = {}        # alias -> time until which PolyStrata is skipped after a failure
+
+
+# ------------------------------------------------------------------ the engine gate
+class Owner:
+    """One engine on the card at a time: a switch waits until the other engine's requests have finished."""
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.engine = None
+        self.busy = 0
+
+    def enter(self, engine, switch):
+        with self.cv:
+            end = time.time() + 900
+            while self.engine not in (None, engine) and self.busy and time.time() < end:
+                self.cv.wait(5)
+            if self.engine != engine:
+                old = self.engine
+                self.engine = engine
+                if old is not None:
+                    switch(engine)
+            self.busy += 1
+
+    def leave(self):
+        with self.cv:
+            self.busy -= 1
+            self.cv.notify_all()
+
+
+STATS = {"llama": 0, "strata": 0, "fallbacks": 0, "last": None, "last_request": 0, "since": time.time()}
+STATS_LOCK = threading.Lock()
+
+
+def note(engine, alias, why, fell_back=False):
+    with STATS_LOCK:
+        STATS[engine] = STATS.get(engine, 0) + 1
+        if fell_back:
+            STATS["fallbacks"] += 1
+        STATS["last"] = {"engine": engine, "model": alias, "why": why, "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        STATS["last_request"] = time.time()
+
+
+def stats_writer():
+    while True:
+        time.sleep(5)
+        with STATS_LOCK:
+            snap = dict(STATS)
+        try:
+            jsave(GATE_STATS, snap)
+        except OSError:
+            pass
+
+
+def fp_refresher():
+    while True:
+        for a in list((state().get("models") or {})):
+            try:
+                FP[a] = fingerprint(a)
+            except Exception:
+                pass
+        time.sleep(60)
+
+
+def strata_ports():
+    return [m["port"] for m in (state().get("models") or {}).values() if m.get("ready") and m.get("port")]
+
+
+def free_strata():
+    for p in strata_ports():
+        try:
+            http_json("POST", p, "/unload?wait=120", {}, timeout=130)
+        except OSError:
+            pass
+
+
+def free_llama(keep=None):
+    _, engine = ports()
+    try:
+        _, models = http_json("GET", engine, "/models", timeout=10)
+        for m in models.get("data", []):
+            st = m.get("status") or {}
+            if (st.get("value") if isinstance(st, dict) else st) in ("loaded", "loading"):
+                http_json("POST", engine, "/models/unload", {"model": m["id"]}, timeout=60)
+    except (OSError, ValueError):
+        pass
+    for alias, m in (state().get("models") or {}).items():
+        if alias != keep and m.get("ready") and m.get("port"):
+            try:
+                http_json("POST", m["port"], "/unload?wait=120", {}, timeout=130)
+            except OSError:
+                pass
+
+
+def gate():
+    gport, eport = ports()
+    owner = Owner()
+
+    def switch(to):
+        if to == "llama":
+            free_strata()
+        # to PolyStrata: its own before_load hook unloads llama.cpp (free-llama) when it loads
+
+    class Gate(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def _body(self):
+            if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+                out = b""
+                while True:
+                    size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                    if not size:
+                        self.rfile.readline()
+                        return out
+                    out += self.rfile.read(size)
+                    self.rfile.readline()
+            n = int(self.headers.get("Content-Length") or 0)
+            return self.rfile.read(n) if n else None
+
+        def _send(self, port, body):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=3600)
+            h = {k: v for k, v in self.headers.items() if k.lower() not in HOP and k.lower() != "x-monolith-engine"}
+            h["Host"] = "127.0.0.1:%d" % port
+            if body is not None:
+                h["Content-Length"] = str(len(body))
+            c.request(self.command, self.path, body=body, headers=h)
+            return c, c.getresponse()
+
+        def _relay(self, c, r, engine=None):
+            chunked = r.getheader("Content-Length") is None and self.command != "HEAD" and r.status not in (204, 304)
+            self.send_response(r.status, r.reason)
+            for k, v in r.getheaders():
+                if k.lower() in HOP:
+                    continue
+                self.send_header(k, v)
+            if engine:
+                self.send_header("X-Monolith-Engine", engine)
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            elif r.getheader("Content-Length") is not None:
+                self.send_header("Content-Length", r.getheader("Content-Length"))
+            self.end_headers()
+            try:
+                if self.command != "HEAD":
+                    while True:
+                        b = r.read1(65536)
+                        if not b:
+                            break
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(b), b) if chunked else b)
+                        self.wfile.flush()
+                    if chunked:
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+            finally:
+                c.close()
+
+        def _fail(self, code, msg):
+            data = json.dumps({"error": {"message": msg, "type": "server_error"}}).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _handle(self):
+            body = self._body()
+            path = self.path.split("?")[0]
+            if self.command == "POST" and path in CHAT_PATHS and body:
+                try:
+                    req = json.loads(body)
+                except ValueError:
+                    req = {}
+                alias = req.get("model") if isinstance(req, dict) else None
+                engine, why = pick(alias, req if isinstance(req, dict) else {}, self.headers.get("X-Monolith-Engine"))
+                if engine == "strata":
+                    port = state()["models"][alias]["port"]
+                    owner.enter("strata", switch)
+                    try:
+                        try:
+                            c, r = self._send(port, body)
+                        except OSError as e:
+                            c = r = None
+                            err = str(e)
+                        if r is not None and r.status < 500:
+                            DOWN.pop(alias, None)  # it answers again: stop skipping it
+                            note("strata", alias, why)
+                            return self._relay(c, r, "strata")
+                        err = "HTTP %s" % r.status if r is not None else err
+                        if c:
+                            c.close()
+                    finally:
+                        owner.leave()
+                    DOWN[alias] = time.time() + 300
+                    why = "PolyStrata failed (%s), so llama.cpp answered" % err
+                    note("llama", alias, why, fell_back=True)
+                else:
+                    note("llama", alias, why)
+                owner.enter("llama", switch)
+                try:
+                    try:
+                        c, r = self._send(eport, body)
+                    except OSError as e:
+                        return self._fail(502, "the brain (llama.cpp) is not answering: %s" % e)
+                    return self._relay(c, r, "llama")
+                finally:
+                    owner.leave()
+            try:  # everything else passes straight through to llama.cpp
+                c, r = self._send(eport, body)
+            except OSError as e:
+                return self._fail(502, "the brain (llama.cpp) is not answering: %s" % e)
+            self._relay(c, r)
+
+        do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD = _handle
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    for fn in (stats_writer, fp_refresher):
+        threading.Thread(target=fn, daemon=True).start()
+    print("monolith-gate: port %d -> llama.cpp %d, PolyStrata %s (mode %s)" % (gport, eport, strata_ports(), mode()),
+          flush=True)
+    Server(("127.0.0.1", gport), Gate).serve_forever()
+
+
+# ------------------------------------------------------------------ PolyStrata servers
+def serve(alias):
+    m = (jload(STATE, {}).get("models") or {}).get(alias)
+    if not m or not m.get("ready"):
+        sys.exit("PolyStrata is not set up for %s (monolith-strata install)" % alias)
+    py = os.path.join(APP, "terminal", ".venv", "bin", "python")
+    server = os.path.join(APP, "terminal", "serve", "server.py")
+    args = [py, server, "--engine", "strata", "--config", m["config"], "--port", str(m["port"]), "--lazy",
+            "--idle-unload", str(int(os.environ.get("MONOLITH_STRATA_IDLE", "900"))),
+            "--before-load", "%s free-llama %s" % (SELF, alias)]
+    os.chdir(APP)
+    os.execv(py, args)
+
+
+# ------------------------------------------------------------------ install / update
+def latest_tag():
+    try:
+        req = urllib.request.Request(RELEASES, headers={"User-Agent": "MONOLITH", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r).get("tag_name")
+    except Exception:
+        return None
+
+
+def sh(cmd, log=None, timeout=7200, cwd=None):
+    print("$ " + " ".join(cmd), flush=True)
+    if log:
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "a") as f:
+            f.write("\n$ %s\n" % " ".join(cmd))
+            f.flush()
+            r = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=timeout, cwd=cwd)
+        return r.returncode
+    return subprocess.run(cmd, timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL).returncode
+
+
+def install(update=False):
+    tag = latest_tag()
+    os.makedirs(os.path.dirname(APP), exist_ok=True)
+    log = os.path.join(LOGS, "strata-install.log")
+    if not os.path.isdir(os.path.join(APP, ".git")):
+        cmd = ["git", "clone", "--depth", "1"] + (["--branch", tag] if tag else []) + [REPO, APP]
+        if sh(cmd, log):
+            sys.exit("could not download PolyStrata (see %s)" % log)
+    elif update or tag:
+        if tag:
+            sh(["git", "-C", APP, "fetch", "--depth", "1", "origin", "tag", tag, "--force"], log)
+            sh(["git", "-C", APP, "checkout", "-f", tag], log)
+        else:
+            sh(["git", "-C", APP, "pull", "--ff-only"], log)
+    st = jload(STATE, {})
+    models = st.get("models") or {}
+    done, skipped = [], {}
+    for i, (alias, s) in enumerate(sorted(slots().items())):
+        plan = plan_for(s["model"])
+        if not plan:
+            skipped[alias] = "PolyStrata does not run %s" % os.path.basename(s["model"])
+            models.pop(alias, None)
+            continue
+        family, args = plan
+        port = (models.get(alias) or {}).get("port") or STRATA_BASE_PORT + i
+        before = set(os.listdir(os.path.join(APP, "terminal"))) if os.path.isdir(os.path.join(APP, "terminal")) else set()
+        t0 = time.time()
+        rc = sh(["./setup.sh"] + args + ["--port", str(port), "--context", os.environ.get("MONOLITH_STRATA_CTX", "65536"),
+                                         "--vision", "no", "--yes", "--no-start"], log, cwd=APP)
+        cfgs = sorted((os.path.join(APP, "terminal", f) for f in os.listdir(os.path.join(APP, "terminal"))
+                       if f.startswith("strata-") and f.endswith(".json") and f.startswith("strata-%s" % family)),
+                      key=os.path.getmtime)
+        fresh = [c for c in cfgs if os.path.getmtime(c) >= t0 - 5]
+        cfg = (fresh or cfgs or [None])[-1]
+        if rc or not cfg:
+            skipped[alias] = "setup failed (exit %s), see %s" % (rc, log)
+            models.pop(alias, None)
+            continue
+        models[alias] = {"config": cfg, "port": port, "family": family, "file": s["model"], "vision": False,
+                         "ready": True, "set_up": time.strftime("%Y-%m-%d %H:%M")}
+        done.append(alias)
+    st.update(models=models, version=tag or "", installed=time.strftime("%Y-%m-%d %H:%M"), skipped=skipped)
+    jsave(STATE, st)
+    return {"version": tag, "ready": done, "skipped": skipped, "log": log}
+
+
+# ------------------------------------------------------------------ racing the two engines
+FILLER = ("MONOLITH runs on a boat in Ensenada. Its owner fishes for yellowtail, bluefin and white seabass, keeps "
+          "engines running, books charters and builds software with AI agents. The marina has 50 amp shore power. ")
+
+
+def measure(engine, alias, gport, timeout=900):
+    """One streamed request through the gate, forced to one engine: (prefill tok/s, decode tok/s, answer)."""
+    nonce = "%d-%s" % (time.time(), engine)
+    body = {"model": alias, "temperature": 0, "max_tokens": TURN[1], "stream": True,
+            "stream_options": {"include_usage": True}, "reasoning_effort": "off",
+            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "system", "content": "Run %s. " % nonce + FILLER * 60},
+                         {"role": "user", "content": "What is 17 times 23? Give the number first, then write a "
+                                                     "300-word story about a sport fishing boat."}]}
+    c = http.client.HTTPConnection("127.0.0.1", gport, timeout=timeout)
+    t0 = time.time()
+    c.request("POST", "/v1/chat/completions", body=json.dumps(body).encode(),
+              headers={"Content-Type": "application/json", "X-Monolith-Engine": engine})
+    r = c.getresponse()
+    if r.status != 200:
+        raise RuntimeError("%s answered HTTP %s: %s" % (engine, r.status, r.read()[:300]))
+    first = last = None
+    text, chunks, usage = "", 0, {}
+    buf = b""
+    while True:
+        b = r.read1(65536)
+        if not b:
+            break
+        buf += b
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            line = line.strip()
+            if not line.startswith(b"data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == b"[DONE]":
+                continue
+            try:
+                ev = json.loads(payload)
+            except ValueError:
+                continue
+            if ev.get("usage"):
+                usage = ev["usage"]
+            for ch in ev.get("choices") or []:
+                d = ch.get("delta") or {}
+                piece = (d.get("content") or "") + (d.get("reasoning_content") or "")
+                if piece:
+                    now = time.time()
+                    first = first or now
+                    last = now
+                    text += d.get("content") or ""
+                    chunks += 1
+    c.close()
+    if not first:
+        raise RuntimeError("%s wrote nothing" % engine)
+    ptok = usage.get("prompt_tokens") or len(json.dumps(body["messages"])) / 4
+    gtok = usage.get("completion_tokens") or chunks
+    prefill = ptok / max(first - t0, 1e-3)
+    decode = max(gtok - 1, 1) / max(last - first, 1e-3)
+    return prefill, decode, text
+
+
+def warm(engine, alias, gport):
+    body = {"model": alias, "max_tokens": 4, "temperature": 0, "messages": [{"role": "user", "content": "Hi"}]}
+    c = http.client.HTTPConnection("127.0.0.1", gport, timeout=900)
+    c.request("POST", "/v1/chat/completions", body=json.dumps(body).encode(),
+              headers={"Content-Type": "application/json", "X-Monolith-Engine": engine})
+    r = c.getresponse()
+    r.read()
+    c.close()
+    return r.status
+
+
+def race(alias=None, quiet=False):
+    gport, _ = ports()
+    st = jload(STATE, {})
+    targets = [alias] if alias else [a for a, m in (st.get("models") or {}).items() if m.get("ready")]
+    out = {}
+    for a in targets:
+        if not ((st.get("models") or {}).get(a) or {}).get("ready"):
+            out[a] = "PolyStrata does not serve %s" % a
+            continue
+        res = {}
+        try:
+            for engine in ("llama", "strata"):
+                if warm(engine, a, gport) != 200:
+                    raise RuntimeError("%s could not load %s" % (engine, a))
+                runs = [measure(engine, a, gport) for _ in range(2)]
+                best = min(runs, key=lambda x: TURN[0] / x[0] + TURN[1] / x[1])  # the faster typical turn
+                res[engine] = {"prefill": round(best[0], 1), "decode": round(best[1], 1),
+                               "turn_s": round(TURN[0] / best[0] + TURN[1] / best[1], 2),
+                               "right": "391" in best[2]}
+        except Exception as e:
+            out[a] = "race failed: %s" % e
+            continue
+        l, s = res["llama"], res["strata"]
+        if not s["right"] and l["right"]:
+            winner, why = "llama", "PolyStrata's answer was wrong"
+        elif s["turn_s"] <= WIN * l["turn_s"]:
+            winner, why = "strata", "a typical turn %.1fs vs %.1fs" % (s["turn_s"], l["turn_s"])
+        else:
+            winner, why = "llama", "a typical turn %.1fs vs %.1fs (PolyStrata needs to be 10%% faster)" % (
+                s["turn_s"], l["turn_s"])
+        rec = {"at": time.time(), "when": time.strftime("%Y-%m-%d %H:%M"), "fingerprint": fingerprint(a),
+               "llama": l, "strata": s, "winner": winner, "why": why}
+        st = jload(STATE, {})
+        st.setdefault("races", {})[a] = rec
+        jsave(STATE, st)
+        out[a] = rec
+    try:
+        free_strata()  # leave the card to llama.cpp, as before the race
+    except Exception:
+        pass
+    return out
+
+
+def auto_race():
+    if mode() != "auto":
+        return {"msg": "not in auto mode"}
+    idle = time.time() - jload(GATE_STATS, {}).get("last_request", 0)
+    if idle < IDLE_FOR_RACE:
+        return {"msg": "the brain was used %d s ago; racing waits for %d s of quiet" % (idle, IDLE_FOR_RACE)}
+    st = jload(STATE, {})
+    need = [a for a, m in (st.get("models") or {}).items() if m.get("ready") and (
+        (st.get("races") or {}).get(a, {}).get("fingerprint") != fingerprint(a)
+        or time.time() - (st.get("races") or {}).get(a, {}).get("at", 0) > RACE_MAX_AGE)]
+    if not need:
+        return {"msg": "every race is current"}
+    return {a: race(a)[a] for a in need}
+
+
+def status():
+    st = jload(STATE, {})
+    return {"mode": mode(), "gate": os.path.exists(GATE_FLAG), "installed": os.path.isdir(os.path.join(APP, ".git")),
+            "version": st.get("version", ""), "models": st.get("models", {}), "skipped": st.get("skipped", {}),
+            "races": st.get("races", {}), "gate_stats": jload(GATE_STATS, {}),
+            "slots": {a: {"model": s["model"], "polystrata": bool(plan_for(s["model"]))} for a, s in slots().items()}}
+
+
+def main(a):
+    if not a or a[0] == "status":
+        print(json.dumps(status(), indent=1))
+    elif a[0] in ("install", "update"):
+        print(json.dumps(install(update=a[0] == "update"), indent=1))
+    elif a[0] == "gate":
+        gate()
+    elif a[0] == "serve" and len(a) == 2:
+        serve(a[1])
+    elif a[0] == "free-llama":
+        free_llama(a[1] if len(a) > 1 else None)
+    elif a[0] == "free-strata":
+        free_strata()
+    elif a[0] == "race":
+        print(json.dumps(race(a[1] if len(a) > 1 else None), indent=1))
+    elif a[0] == "auto-race":
+        print(json.dumps(auto_race(), indent=1))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

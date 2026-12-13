@@ -23,6 +23,13 @@ if [ -f "$DIR/active-profile" ]; then
     fi
 fi
 
+# Engine boost (PolyStrata): while it is on, MONOLITH's engine gate holds the brain port and llama.cpp moves behind it.
+# Off (no gate-on file) changes nothing.
+if [ -f "$DIR/gate-on" ]; then
+    MONOLITH_PORT="${MONOLITH_ENGINE_PORT:-18081}"
+    echo "monolith-brain: behind the engine gate (llama.cpp on port $MONOLITH_PORT)"
+fi
+
 # Slots (LOW / MEDIUM / HIGH / ULTRA, set in the dashboard Models tab): one router serves them all,
 # loading each when it is asked for and unloading the least used when memory runs short.
 PRESET="$DIR/models.ini"

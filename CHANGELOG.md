@@ -1,5 +1,17 @@
 # Changelog
 
+## 7.3 (2026-12-12)
+
+- ENGINE BOOST: PolyStrata (the Strata engine, MIT) beside llama.cpp, with an Off / On / Auto switch on the Harness tab.
+  - Off: nothing changes; llama.cpp answers the brain port exactly as before.
+  - On / Auto: MONOLITH's new engine gate takes the brain port (18080) and llama.cpp moves behind it (18081). Every request passes straight through, streaming included, except chat requests for slots PolyStrata serves.
+  - On sends those slots to PolyStrata. Auto sends a slot to PolyStrata only when a race on THIS computer showed it faster at a typical turn (3,000 tokens read, 400 written) by at least 10% with the right answer, and the race still matches the cards, driver, both engines and the model file; otherwise llama.cpp. Requests PolyStrata does not handle here (images, models it does not run) always stay on llama.cpp.
+  - Auto races by itself when something changes (new GPU, driver, engine update, model file), only after 10 minutes without requests. "Race now" runs it on demand.
+  - One engine on the card at a time: PolyStrata loads on demand and unloads llama.cpp's models first; a llama.cpp request unloads PolyStrata first; each waits for the other's running requests. PolyStrata unloads itself after 15 idle minutes.
+  - If PolyStrata fails, llama.cpp answers that turn and PolyStrata is skipped for 5 minutes (counted as a fallback).
+  - Install takes PolyStrata's latest release (its ready-made CUDA 13 engine; the CUDA 12 engine for V100 cards) and sets it up for every slot it can serve, using your model files in place: Unsloth's Qwen4-35B-A3B tiers directly, other Qwen4 builds and Inkling 2 Mini as custom GGUFs. Updated nightly with everything else.
+  - Pictures (ComfyUI) unload PolyStrata too before drawing on a small card.
+
 ## 7.2 (2026-12-12)
 
 - Pictures on the 6 GB card: ComfyUI could not even start while the brain held the GPU (it crash-looped). Before drawing on a card under 16 GB, MONOLITH now unloads the brain's models (the router loads them again on the next chat), waits for ComfyUI to come back, and says so in the result.

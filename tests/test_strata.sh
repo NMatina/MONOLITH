@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Engine boost: the gate's routing (off / on / auto), passthrough, streaming, one engine on the card at a time,
+# fallback when PolyStrata fails, the race, and which model files PolyStrata takes. Fake engines, no GPU, no network.
+set -u
+cd "$(dirname "$0")/.."
+T=$(mktemp -d); export HOME="$T" MONO_DATA="$T/monolith" MONOLITH_STRATA_APP="$T/nostrata"
+pass=0; fail=0
+ok() { if eval "$2"; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: $1"; fi; }
+free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
+PG=$(free_port); PL=$(free_port); PS=$(free_port)
+export MONOLITH_GATE_PORT=$PG MONOLITH_ENGINE_PORT=$PL
+mkdir -p "$T/.config/monolith" "$MONO_DATA/state" "$T/m"
+echo "MONOLITH_PORT=$PG" > "$T/.config/monolith/monolith.env"
+Q="$T/m/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf"; G="$T/m/gemma-4-31B-it-Q8_0.gguf"
+printf '[*]\nctx-size = 65536\n[monolith-high]\nmodel = %s\n[monolith-low]\nmodel = %s\n' "$Q" "$G" > "$T/.config/monolith/models.ini"
+cat > "$T/fake.py" <<'PY'
+import json, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+name, port, delay, answer, log = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), sys.argv[4], sys.argv[5]
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def rec(self, what): open(log, "a").write(what + "\n")
+    def j(self, obj, code=200):
+        b = json.dumps(obj).encode(); self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        self.rec("GET " + self.path)
+        if self.path.startswith("/models"): return self.j({"data": [{"id": "monolith-high", "status": {"value": "loaded"}}]})
+        return self.j({"engine": name, "path": self.path})
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0); body = json.loads(self.rfile.read(n) or b"{}")
+        self.rec("POST " + self.path + " " + str(body.get("model")))
+        if self.path.startswith("/unload") or self.path == "/models/unload": return self.j({"status": "unloaded"})
+        if not body.get("stream"): return self.j({"choices": [{"message": {"content": name}}], "engine": name})
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
+        def send(obj):
+            b = ("data: " + json.dumps(obj) + "\n\n").encode(); self.wfile.write(b"%x\r\n%s\r\n" % (len(b), b)); self.wfile.flush()
+        time.sleep(delay * 3)
+        words = (answer + " " + name).split()
+        for w in words:
+            send({"choices": [{"delta": {"content": w + " "}}]}); time.sleep(delay)
+        send({"choices": [], "usage": {"prompt_tokens": 3000, "completion_tokens": len(words)}})
+        b = b"data: [DONE]\n\n"; self.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(b), b)); self.wfile.flush()
+ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+python3 "$T/fake.py" llama $PL 0.03 "391 the boat went out" "$T/llama.log" & FL=$!
+python3 "$T/fake.py" strata $PS 0.005 "391 the boat went out" "$T/strata.log" & FS=$!
+cat > "$MONO_DATA/state/strata.json" <<EOF
+{"models": {"monolith-high": {"port": $PS, "ready": true, "config": "x", "family": "qwen4"}}}
+EOF
+setmode() { echo "{\"mode\": \"$1\"}" > "$T/.config/monolith/strata.json"; touch -d "+$2 seconds" "$T/.config/monolith/strata.json"; }
+setmode off 1
+python3 tools/monolith-strata gate > "$T/gate.log" 2>&1 & FG=$!
+for i in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$PG/health" && break; sleep 0.2; done
+ask() {  # model, [images] -> which engine answered (header) and the text
+  local img=""; [ "${2:-}" = img ] && img=',{"type":"image_url","image_url":{"url":"data:x"}}'
+  curl -s -D "$T/h" "http://127.0.0.1:$PG/v1/chat/completions" -H 'Content-Type: application/json' \
+    -d "{\"model\":\"$1\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}$img]}]}" > "$T/body"
+  grep -i '^x-monolith-engine' "$T/h" | awk '{print $2}' | tr -d '\r'
+}
+ok "off: everything goes to llama.cpp" '[ "$(ask monolith-high)" = llama ]'
+ok "streaming arrives whole through the gate" 'grep -q "\[DONE\]" "$T/body" && [ "$(grep -c "data:" "$T/body")" -ge 6 ]'
+ok "other routes pass straight through" 'curl -s "http://127.0.0.1:$PG/props?x=1" | grep -q "\"engine\": \"llama\""'
+setmode on 2
+ok "on: a slot PolyStrata serves goes to it" '[ "$(ask monolith-high)" = strata ]'
+ok "on: a slot it cannot serve stays on llama.cpp" '[ "$(ask monolith-low)" = llama ]'
+ok "on: images stay on llama.cpp" '[ "$(ask monolith-high img)" = llama ]'
+before=$(grep -c "^POST /unload" "$T/strata.log")
+ask monolith-high >/dev/null; ask monolith-low >/dev/null
+ok "switching to llama.cpp first unloads PolyStrata (one engine on the card)" '[ "$(grep -c "^POST /unload" "$T/strata.log")" -gt "$before" ]'
+setmode auto 3
+ok "auto with no race: llama.cpp" '[ "$(ask monolith-high)" = llama ]'
+FPR=$(python3 -c "
+import importlib.machinery as m,importlib.util as u
+l=m.SourceFileLoader('s','tools/monolith-strata');s=u.spec_from_loader('s',l);x=u.module_from_spec(s);l.exec_module(x);print(x.fingerprint('monolith-high'))")
+racejson() { python3 - "$MONO_DATA/state/strata.json" "$1" "$2" <<'PY'
+import json, sys, time
+p, fp, w = sys.argv[1:]; st = json.load(open(p))
+st["races"] = {"monolith-high": {"at": time.time(), "fingerprint": fp, "winner": w, "why": "test"}}
+json.dump(st, open(p, "w"))
+PY
+}
+racejson "$FPR" strata
+ok "auto after a race PolyStrata won: PolyStrata" '[ "$(ask monolith-high)" = strata ]'
+racejson "$FPR" llama
+ok "auto after a race llama.cpp won: llama.cpp" '[ "$(ask monolith-high)" = llama ]'
+racejson "other-hardware" strata
+ok "auto ignores a race from other hardware or engines" '[ "$(ask monolith-high)" = llama ]'
+setmode on 4
+kill $FS; wait $FS 2>/dev/null
+ok "PolyStrata down: llama.cpp answers instead (no failed turn)" '[ "$(ask monolith-high)" = llama ] && grep -q llama "$T/body"'
+ok "the fallback is counted" 'sleep 6; python3 -c "import json;assert json.load(open(\"$MONO_DATA/state/strata-gate.json\"))[\"fallbacks\"]>=1"'
+python3 "$T/fake.py" strata $PS 0.005 "391 the boat went out" "$T/strata.log" & FS=$!; sleep 0.5
+python3 - <<PY
+import json,time;p="$MONO_DATA/state/strata.json";st=json.load(open(p));st.pop("races",None);json.dump(st,open(p,"w"))
+PY
+setmode auto 5
+R=$(python3 tools/monolith-strata race monolith-high)
+ok "the race measures both engines" 'echo "$R" | grep -q "\"prefill\"" && echo "$R" | grep -q "\"decode\""'
+ok "the faster engine with right answers wins" 'echo "$R" | grep -q "\"winner\": \"strata\""'
+ok "after its win, auto sends the slot to PolyStrata" '[ "$(ask monolith-high)" = strata ]'
+kill $FS; wait $FS 2>/dev/null
+python3 "$T/fake.py" strata $PS 0.005 "392 wrong" "$T/strata.log" & FS=$!; sleep 0.5
+R=$(python3 tools/monolith-strata race monolith-high)
+ok "a fast engine with a wrong answer loses" 'echo "$R" | grep -q "\"winner\": \"llama\"" && echo "$R" | grep -q wrong'
+ok "auto-race waits while the brain is in use" 'python3 tools/monolith-strata auto-race | grep -q "racing waits"'
+plan() { python3 -c "
+import importlib.machinery as m,importlib.util as u
+l=m.SourceFileLoader('s','tools/monolith-strata');s=u.spec_from_loader('s',l);x=u.module_from_spec(s);l.exec_module(x);print(x.plan_for('$1'))"; }
+ok "Unsloth's Qwen4 tier is used in place (--gguf-dir)" 'plan "$Q" | grep -q "gguf-dir.*UD-Q8_K_XL"'
+ok "another Qwen4 build goes in as a custom GGUF" 'plan "$T/m/Qwen4-35B-A3B-Uncensored-Q8_0-00001-of-00002.gguf" | grep -q custom-gguf'
+ok "Inkling 2 Mini is recognised" 'plan "$T/m/Inkling-2-Mini-UD-Q8_K_XL.gguf" | grep -q inkling'
+ok "models PolyStrata does not run stay on llama.cpp" '[ "$(plan "$G")" = None ]'
+ok "status lists every slot and what can serve it" 'python3 tools/monolith-strata status | python3 -c "import json,sys;d=json.load(sys.stdin);assert d[\"slots\"][\"monolith-high\"][\"polystrata\"] and not d[\"slots\"][\"monolith-low\"][\"polystrata\"]"'
+ok "the brain moves behind the gate only while it is on" 'grep -q "gate-on" bin/monolith-brain && grep -q "MONOLITH_ENGINE_PORT:-18081" bin/monolith-brain && sh -n bin/monolith-brain'
+ok "the add-on manager has the switch" 'python3 -m py_compile tools/monolith-addons && grep -q "strata on|off|auto" tools/monolith-addons'
+ok "the dashboard has the panel" 'grep -q "ENGINE BOOST" dashboard/monolith-dashboard.py && python3 -m py_compile dashboard/monolith-dashboard.py'
+kill $FG $FL $FS 2>/dev/null; wait 2>/dev/null
+rm -rf "$T"
+echo "strata: $pass passed, $fail failed"; [ $fail -eq 0 ]

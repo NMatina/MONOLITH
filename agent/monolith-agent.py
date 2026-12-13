@@ -814,6 +814,19 @@ def _free_gpu_for_pictures():
                     freed.append(m["id"])
     except Exception:
         pass
+    try:  # the engine boost: PolyStrata servers give the card back too
+        st = json.load(open(os.path.join(DATA, "state", "strata.json")))
+        for alias, m in (st.get("models") or {}).items():
+            if m.get("ready") and m.get("port"):
+                req = urllib.request.Request("http://127.0.0.1:%d/unload?wait=60" % m["port"], data=b"{}",
+                                             headers={"Content-Type": "application/json"}, method="POST")
+                try:
+                    if json.load(urllib.request.urlopen(req, timeout=70)).get("status") == "unloaded":
+                        freed.append(alias + " (PolyStrata)")
+                except Exception:
+                    pass
+    except (OSError, ValueError):
+        pass
     for _ in range(45):  # ComfyUI comes back within ~10 s of the card having room
         try:
             urllib.request.urlopen(COMFY + "/system_stats", timeout=3).read()

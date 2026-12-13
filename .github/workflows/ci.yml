@@ -28,3 +28,5 @@ jobs:
         run: bash tests/test_hands.sh
       - name: Skills tests
         run: bash tests/test_skills.sh
+      - name: Engine boost tests
+        run: bash tests/test_strata.sh

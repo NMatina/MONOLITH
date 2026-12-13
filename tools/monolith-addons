@@ -8,6 +8,9 @@
   monolith-addons comfyui on|off         ComfyUI (pictures, video, 3D) on 127.0.0.1:8188, models in ~/models/comfyui
   monolith-addons comfyui update         update ComfyUI and its node packs
   monolith-addons blender on|off         Blender (latest, from the snap store)
+  monolith-addons strata on|off|auto|update|race|state
+                                         engine boost: PolyStrata beside llama.cpp (on = always where it can, auto = only
+                                         where a race on this computer showed it faster), behind MONOLITH's engine gate
   monolith-addons resume                 finish installs a reboot cut off and carry on downloads (the timer runs this)
   monolith-addons update-all             update everything that can update (nightly): Open WebUI, the engine, ComfyUI,
                                          Hermes, SearXNG, the agents' browser, the hf tool, system packages (graphics driver held)
@@ -15,7 +18,7 @@
 Runs as root (Docker and the service need it); Hermes itself is installed and runs as the MONOLITH user.
 Both use only this computer: SearXNG asks search engines for you, Hermes thinks with your own brain.
 """
-import json, os, pwd, re, secrets, shutil, subprocess, sys, time, urllib.request
+import json, os, pwd, re, secrets, shutil, subprocess, sys, time, urllib.error, urllib.request
 
 CONF = os.environ.get("MONOLITH_CONF", "/etc/monolith/monolith.conf")
 
@@ -256,12 +259,17 @@ def resume_all():
     """At boot and every 15 minutes (monolith-resume.timer): finish add-on installs a reboot cut off, carry on downloads."""
     out = {}
     s = settings()
-    for name, ok in (("comfyui", comfyui_installed), ("blender", lambda: bool(blender_path()))):
+    for name, ok in (("comfyui", comfyui_installed), ("blender", lambda: bool(blender_path())), ("strata", strata_installed)):
         if s.get(name + "_wanted") and not ok() and not installing(name):
             out[name] = background(name)["msg"]
     tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "monolith-models")
     r = run([tool, "resume-all"], user=True, timeout=300)
     out["downloads"] = (r.stdout or r.stderr).strip()[-600:]
+    if s.get("strata_mode") == "auto" and os.path.exists(GATE_FLAG):  # races only when the brain is idle (the tool checks)
+        subprocess.Popen([shutil.which("runuser") or "/usr/sbin/runuser", "-u", USER, "--", STRATA_TOOL, "auto-race"],
+                         env=dict(os.environ, HOME=UHOME, MONO_DATA=DATA), stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        out["strata"] = "auto-race checked"
     try:  # agenda weights rise as due times come closer
         with urllib.request.urlopen("http://127.0.0.1:8834/tick", timeout=60) as t:
             out["agenda"] = json.load(t)
@@ -448,11 +456,171 @@ def background(name):
     if r.returncode:
         return {"msg": "could not start the install: " + (r.stderr or r.stdout).strip()[-200:]}
     return {"msg": "Installing %s in the background (%s). The button turns on when it is ready; progress: journalctl -u %s" % (
-        name, "about 5 GB, then Z-Image-Turbo about 21 GB" if name == "comfyui" else "about 400 MB", unit)}
+        name, {"comfyui": "about 5 GB, then Z-Image-Turbo about 21 GB", "strata": "about 1 GB plus checking your model files"}.get(
+            name, "about 400 MB"), unit)}
 
 
 def installing(name):
     return run(["systemctl", "is-active", "monolith-addon-" + name]).stdout.strip() == "active"
+
+
+# ------------------------------------------------------------------ engine boost: PolyStrata behind the engine gate
+TOOLS = os.path.dirname(os.path.realpath(__file__))
+STRATA_TOOL = os.path.join(TOOLS, "monolith-strata")
+STRATA_APP = os.path.join(DATA, "apps", "PolyStrata")
+GATE_UNIT = "/etc/systemd/system/monolith-gate.service"
+STRATA_UNIT = "/etc/systemd/system/monolith-strata@.service"
+GATE_FLAG = os.path.join(CFG, "gate-on")
+STRATA_MODE = os.path.join(CFG, "strata.json")
+
+
+def strata_call(*args, timeout=600):
+    r = run([STRATA_TOOL] + list(args), user=True, timeout=timeout)
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return {"error": (r.stderr or r.stdout).strip()[-400:]}
+
+
+def strata_installed():
+    st = strata_call("status", timeout=120)
+    return bool(st.get("installed") and any(m.get("ready") for m in (st.get("models") or {}).values()))
+
+
+def strata_units():
+    env = "Environment=HOME=%s\nEnvironment=MONO_DATA=%s\n" % (UHOME, DATA)
+    units = {GATE_UNIT: """[Unit]
+Description=MONOLITH engine gate: the brain port, sending each request to llama.cpp or PolyStrata
+After=monolith-brain.service
+
+[Service]
+User=%s
+%sExecStart=%s gate
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+""" % (USER, env, STRATA_TOOL), STRATA_UNIT: """[Unit]
+Description=MONOLITH PolyStrata server for slot %%i (loads on demand, unloads when idle)
+After=monolith-gate.service
+
+[Service]
+User=%s
+%sExecStart=%s serve %%i
+Restart=on-failure
+RestartSec=10
+KillMode=mixed
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target
+""" % (USER, env, STRATA_TOOL)}
+    changed = False
+    for path, text in units.items():
+        try:
+            if open(path).read() == text:
+                continue
+        except OSError:
+            pass
+        with open(path, "w") as f:
+            f.write(text)
+        changed = True
+    if changed:
+        run(["systemctl", "daemon-reload"])
+
+
+def strata_running_units():
+    r = run(["systemctl", "list-units", "--plain", "--no-legend", "monolith-strata@*"])
+    return [l.split()[0] for l in r.stdout.splitlines() if l.strip()]
+
+
+def brain_port_ok(port, wait=240):
+    end = time.time() + wait
+    while time.time() < end:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%s/health" % port, timeout=5) as r:
+                if r.status < 500:
+                    return True
+        except urllib.error.HTTPError as e:
+            if e.code < 500:
+                return True
+        except Exception:
+            pass
+        time.sleep(3)
+    return False
+
+
+def strata_mode(m):
+    """off: no gate, llama.cpp on the brain port as before. on / auto: the gate takes the port, llama.cpp moves behind it."""
+    os.makedirs(CFG, exist_ok=True)
+    with open(STRATA_MODE, "w") as f:
+        json.dump({"mode": m, "set": time.strftime("%Y-%m-%d %H:%M")}, f)
+    chown(STRATA_MODE)
+    save_settings(strata=m != "off", strata_mode=m)
+    if m == "off":
+        for u in ["monolith-gate"] + strata_running_units():
+            run(["systemctl", "disable", "--now", u])
+        if os.path.exists(GATE_FLAG):
+            os.remove(GATE_FLAG)
+            run(["systemctl", "restart", "monolith-brain"])
+        return {"msg": "Engine boost off: llama.cpp answers the brain port directly, as before"}
+    st = strata_call("status", timeout=120)
+    ready = [a for a, x in (st.get("models") or {}).items() if x.get("ready")]
+    if not ready:
+        return {"msg": "PolyStrata is not set up for any slot yet (install it first)"}
+    strata_units()
+    if not os.path.exists(GATE_FLAG):
+        open(GATE_FLAG, "w").write("PolyStrata engine gate on: llama.cpp listens on MONOLITH_ENGINE_PORT\n")
+        chown(GATE_FLAG)
+        run(["systemctl", "stop", "monolith-gate"])
+        run(["systemctl", "restart", "monolith-brain"])
+        brain_port_ok(C.get("MONOLITH_ENGINE_PORT") or 18081)
+    run(["systemctl", "enable", "monolith-gate"])
+    run(["systemctl", "restart", "monolith-gate"])
+    want = {"monolith-strata@%s.service" % a for a in ready}
+    for u in strata_running_units():
+        if u not in want:
+            run(["systemctl", "disable", "--now", u])
+    for u in sorted(want):
+        run(["systemctl", "enable", u])
+        run(["systemctl", "restart", u])
+    note = "every slot it can serve goes to PolyStrata" if m == "on" else \
+        "a slot goes to PolyStrata only where a race on this computer showed it faster (races run when the brain is idle)"
+    return {"msg": "Engine boost %s: %s. Slots: %s" % (m.upper(), note, ", ".join(ready))}
+
+
+def strata_on():
+    """Install (or finish installing) PolyStrata for every slot it can serve, then switch to the wanted mode (auto)."""
+    if run(["python3", "-c", "import ensurepip, venv"]).returncode:
+        run(["apt-get", "install", "-y", "python3-venv", "python3-pip", "git"], timeout=1800)
+    out = strata_call("install", timeout=14400)
+    if out.get("error") or not out.get("ready"):
+        save_settings(strata_wanted=True)
+        return {"msg": "PolyStrata install did not finish: %s" % (out.get("error") or out.get("skipped") or out)}
+    save_settings(strata_wanted=False)
+    res = strata_mode(settings().get("strata_mode") if settings().get("strata_mode") in ("on", "auto") else "auto")
+    return {"msg": "PolyStrata %s set up for %s. %s" % (out.get("version") or "", ", ".join(out["ready"]), res["msg"])}
+
+
+def strata_update():
+    if not os.path.isdir(os.path.join(STRATA_APP, ".git")):
+        return "not installed"
+    m = settings().get("strata_mode", "off")
+    out = strata_call("update", timeout=14400)
+    if m in ("on", "auto"):
+        strata_mode(m)  # restart the servers on the new release; Auto races again (new engine = new fingerprint)
+    return "PolyStrata %s (%s)" % (out.get("version") or "?", ", ".join(out.get("ready") or []) or out.get("skipped") or out)
+
+
+def strata_race_bg():
+    unit = "monolith-strata-race"
+    if run(["systemctl", "is-active", unit]).stdout.strip() == "active":
+        return {"msg": "a race is already running"}
+    r = run(["systemd-run", "--unit=" + unit, "--collect", "--quiet", "--uid=" + USER, "--setenv=HOME=" + UHOME,
+             "--setenv=MONO_DATA=" + DATA, STRATA_TOOL, "race"])
+    return {"msg": "Racing llama.cpp against PolyStrata on your slots (a few minutes; the brain is busy meanwhile)"
+            if not r.returncode else "could not start the race: " + (r.stderr or r.stdout)[-200:]}
 
 
 # ------------------------------------------------------------------ everything updates itself (nightly)
@@ -560,6 +728,7 @@ def update_all():
     steps = [("Open WebUI", upd_webui), ("brain engine (llama.cpp)", upd_engine),
              ("ComfyUI", lambda: comfyui_update()["msg"] if comfyui_installed() else "not installed"),
              ("Hermes", lambda: hermes_update()["msg"] if os.path.exists(HERMES) else "not installed"),
+             ("PolyStrata (engine boost)", strata_update),
              ("SearXNG", upd_searxng), ("agents' browser", upd_browser), ("hf download tool", upd_hf),
              ("system packages", upd_apt), ("snaps (Blender...)", upd_snaps)]
     out = {"started": time.strftime("%Y-%m-%d %H:%M"), "results": {}}
@@ -613,6 +782,19 @@ def main(a):
         out = comfyui(a[1] == "on")
     elif a[0] == "comfyui" and a[1:] == ["update"]:
         out = comfyui_update()
+    elif a[0] == "strata" and a[1:] == ["on"] and not os.environ.get("MONO_ADDON_BG") and not strata_installed():
+        out = background("strata")
+    elif a[0] == "strata" and a[1:] == ["on"]:
+        out = strata_on()
+    elif a[0] == "strata" and len(a) == 2 and a[1] in ("off", "auto", "force"):
+        out = strata_mode({"force": "on"}.get(a[1], a[1]))
+    elif a[0] == "strata" and a[1:] == ["update"]:
+        out = {"msg": strata_update()}
+    elif a[0] == "strata" and a[1:] == ["race"]:
+        out = strata_race_bg()
+    elif a[0] == "strata" and a[1:] == ["state"]:
+        out = dict(strata_call("status", timeout=120), installing=installing("strata"),
+                   racing=run(["systemctl", "is-active", "monolith-strata-race"]).stdout.strip() == "active")
     elif a[0] == "blender" and len(a) == 2 and a[1] in ("on", "off"):
         out = blender(a[1] == "on")
     else:

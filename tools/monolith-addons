@@ -729,8 +729,10 @@ def update_all():
              ("ComfyUI", lambda: comfyui_update()["msg"] if comfyui_installed() else "not installed"),
              ("Hermes", lambda: hermes_update()["msg"] if os.path.exists(HERMES) else "not installed"),
              ("PolyStrata (engine boost)", strata_update),
-             ("engines (pictures...)", lambda: str(run([os.path.join(TOOLS, "monolith-engines"), "update"], user=True,
-                                                         timeout=14400).stdout.strip()[-400:] or "done")),
+             ("engines (pictures...)", lambda: (str(run([os.path.join(TOOLS, "monolith-engines"), "update"], user=True,
+                                                          timeout=14400).stdout.strip()[-300:] or "done") + " | " +
+                                                run([os.path.join(TOOLS, "monolith-engines"), "link-webui"],
+                                                    timeout=300).stdout.strip()[-120:])),
              ("SearXNG", upd_searxng), ("agents' browser", upd_browser), ("hf download tool", upd_hf),
              ("system packages", upd_apt), ("snaps (Blender...)", upd_snaps)]
     out = {"started": time.strftime("%Y-%m-%d %H:%M"), "results": {}}

@@ -225,6 +225,10 @@ def apply():
     if was_running and os.path.exists(agent):  # MONOLITH Hands stays on the MONOLITH models
         subprocess.run(["python3", agent, "link"], capture_output=True, timeout=300,
                        env=dict(os.environ, HOME=UHOME, MONO_DATA=DATA))
+        eng = os.path.join(os.path.dirname(os.path.realpath(__file__)), "monolith-engines")
+        if os.path.exists(eng):  # Open WebUI's image generation keeps using MONOLITH's image door
+            subprocess.run(["python3", "-I", eng, "link-webui"], capture_output=True, timeout=300,
+                           env=dict(os.environ, HOME=UHOME, MONO_DATA=DATA))
     log("DONE: Open WebUI %s -> %s (backup %s, old image %s)" % (old_ver, new_ver, tar, old_tag))
     save({"container": name, "image": ref, "current": new_ver, "previous": old_ver, "update": False, "checked": time.time(),
           "msg": "updated %s -> %s" % (old_ver, new_ver), "rollback": old_tag})

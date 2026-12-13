@@ -1,5 +1,9 @@
 # Changelog
 
+## 7.5 (2026-12-12)
+
+- Open WebUI's image generation gets pointed at the image door by root (the dashboard at start, every Open WebUI update, the nightly run): the MONOLITH user cannot use Docker, so the engines service could not do it itself.
+
 ## 7.4 (2026-12-12)
 
 - ENGINES: one door for each kind of work, any system behind it, chosen on the Harness tab (🧩 ENGINES). Pictures are the first; video, speech, transcription, music and 3D plug in the same way.

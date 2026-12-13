@@ -433,8 +433,10 @@ print(json.dumps({"ok": True, "changed": changed, "paths": paths}))
 
 def link_webui():
     try:
-        names = subprocess.run(["docker", "ps", "--format", "{{.Names}} {{.Image}}"], capture_output=True, text=True,
-                               timeout=20).stdout.split("\n")
+        p = subprocess.run(["docker", "ps", "--format", "{{.Names}} {{.Image}}"], capture_output=True, text=True, timeout=20)
+        if "permission denied" in p.stderr:
+            return "docker needs root here (the dashboard and the nightly update link Open WebUI as root)"
+        names = p.stdout.split("\n")
     except Exception as e:
         return "docker: %s" % e
     webui = next((ln.split()[0] for ln in names if "open-webui" in ln), None)
@@ -538,13 +540,6 @@ def serve():
         daemon_threads = True
         allow_reuse_address = True
 
-    def first_link():
-        time.sleep(20)
-        try:
-            print("monolith-engines: %s" % link_webui(), flush=True)
-        except Exception as e:
-            print("monolith-engines: Open WebUI link failed: %s" % e, flush=True)
-    threading.Thread(target=first_link, daemon=True).start()
     print("monolith-engines: doors on 127.0.0.1:%d (%s)" % (PORT, ", ".join(PROVIDERS)), flush=True)
     S(("127.0.0.1", PORT), H).serve_forever()
 

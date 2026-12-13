@@ -1,5 +1,9 @@
 # Changelog
 
+## 7.7 (2026-12-12)
+
+- Open WebUI 0.14 keeps one database row per setting; the image link now handles that layout as well as the old one (no restart needed on 0.14).
+
 ## 7.6 (2026-12-12)
 
 - The ENGINES panel shows whether Open WebUI's image generation is pointed at the image door.

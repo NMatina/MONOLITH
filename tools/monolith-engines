@@ -407,12 +407,25 @@ want = {"ENABLE_IMAGE_GENERATION": True, "IMAGE_GENERATION_ENGINE": "openai", "I
         "IMAGE_STEPS": 8}
 paths = {}
 for env in want:
-    m = re.search(r'PersistentConfig\(\s*"%s"\s*,\s*"([^"]+)"' % env, src)
+    m = re.search(r'PersistentConfig\(\s*"%s"\s*,\s*"([^"]+)"' % env, src)  # Open WebUI up to 0.13
+    m = m or re.search(r"[\x27\x22]([\w.]+)[\x27\x22]\s*:\s*%s\s*," % env, src)  # 0.14+: DEFAULT_CONFIG = {'a.b': ENV, ...}
     if m:
         paths[env] = m.group(1)
 if "IMAGE_GENERATION_ENGINE" not in paths or "IMAGES_OPENAI_API_BASE_URL" not in paths:
     print(json.dumps({"ok": False, "why": "this Open WebUI names its image settings differently"})); sys.exit()
 db = sqlite3.connect(inp.get("db", "/app/backend/data/webui.db"))
+cols = [r[1] for r in db.execute("pragma table_info(config)")]
+if "key" in cols:  # 0.14+: one row per setting, read fresh on every request
+    changed = False
+    for env, k in paths.items():
+        row = db.execute("select value from config where key=?", (k,)).fetchone()
+        if row is None or json.loads(str(row[0])) != want[env]:
+            db.execute("insert into config (key, value, updated_at) values (?, ?, strftime('%s','now')) "
+                       "on conflict(key) do update set value=excluded.value, updated_at=excluded.updated_at",
+                       (k, json.dumps(want[env])))
+            changed = True
+    db.commit()
+    print(json.dumps({"ok": True, "changed": changed, "restart": False, "paths": paths})); sys.exit()
 row = db.execute("select id, data from config order by id desc limit 1").fetchone()
 data = json.loads(row[1]) if row and row[1] else {}
 changed = False
@@ -453,7 +466,8 @@ def link_webui():
     except (ValueError, IndexError):
         return "could not set Open WebUI: %s" % (p.stderr or p.stdout)[-300:]
     if out.get("ok") and out.get("changed"):
-        subprocess.run(["docker", "restart", webui], capture_output=True, timeout=120)
+        if out.get("restart", True):
+            subprocess.run(["docker", "restart", webui], capture_output=True, timeout=120)
         return "Open WebUI's image generation now uses MONOLITH's image door"
     return "Open WebUI already uses the image door" if out.get("ok") else out.get("why", "?")
 

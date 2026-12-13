@@ -107,6 +107,22 @@ ok "Open WebUI's image generation is pointed at the door" 'echo "$L1" | grep -q 
 import sqlite3,json;d=json.loads(sqlite3.connect(\"$T/webui.db\").execute(\"select data from config\").fetchone()[0])
 g=d[\"image_generation\"];assert g[\"engine\"]==\"openai\" and g[\"openai\"][\"api_base_url\"].endswith(\":8836/v1\") and g[\"model\"]==\"monolith-image\" and g[\"enable\"] is True and d[\"ui\"]==dict(x=1)"'
 ok "linking again changes nothing" 'echo "$L2" | grep -q "\"changed\": false"'
+mkdir -p "$T/new" && cat > "$T/new/config.py" <<'EOF'
+DEFAULT_CONFIG = {
+    'image_generation.enable': ENABLE_IMAGE_GENERATION,
+    'image_generation.engine': IMAGE_GENERATION_ENGINE,
+    'image_generation.model': IMAGE_GENERATION_MODEL,
+    'image_generation.size': IMAGE_SIZE,
+    'image_generation.steps': IMAGE_STEPS,
+    'image_generation.openai.api_base_url': IMAGES_OPENAI_API_BASE_URL,
+    'image_generation.openai.api_key': IMAGES_OPENAI_API_KEY,
+}
+EOF
+python3 -c "import sqlite3,json;d=sqlite3.connect('$T/new/webui.db');d.execute('create table config (key text primary key, value json not null, updated_at bigint)');d.execute('insert into config values (?,?,0)',('image_generation.engine',json.dumps('comfyui')));d.execute('insert into config values (?,?,0)',('ui.x',json.dumps(1)));d.commit()"
+N1=$(T="$T/new" link)
+ok "Open WebUI 0.14 (one row per setting) is pointed at the door too" 'echo "$N1" | grep -q "\"restart\": false" && python3 -c "
+import sqlite3,json;d=dict((k,json.loads(str(v))) for k,v in sqlite3.connect(\"$T/new/webui.db\").execute(\"select key,value from config\"))
+assert d[\"image_generation.engine\"]==\"openai\" and d[\"image_generation.openai.api_base_url\"].endswith(\":8836/v1\") and d[\"image_generation.enable\"] is True and d[\"image_generation.steps\"]==8 and d[\"ui.x\"]==1"'
 ok "update respects self-update off" 'python3 tools/monolith-engines set image "*" update off >/dev/null && python3 tools/monolith-engines update | grep -q "updates off"'
 ok "the shipped Z-Image recipe can install and update itself" 'python3 -c "
 import json;m=json.load(open(\"studio/workflows/z-image-turbo.json\"))[\"_monolith\"];assert m[\"family\"]==\"z-image\" and len(m[\"download\"])==3"'

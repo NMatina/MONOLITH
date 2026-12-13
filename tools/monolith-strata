@@ -481,15 +481,17 @@ def fit_card(cfg_path):
     if not mibs or not isinstance(cfg, dict):
         return None
     args = cfg.get("args") if isinstance(cfg.get("args"), list) else []
-    if "--vram-reserve-mib" in args:
-        return None
-    card = min(mibs)
+    card, changed = min(mibs), {}
     want = os.environ.get("MONOLITH_STRATA_RESERVE") or ("1800" if card < 8192 else "1200" if card < 12288 else "")
-    if not want:
-        return None
-    cfg["args"] = args + ["--vram-reserve-mib", str(want)]
-    jsave(cfg_path, cfg)
-    return int(want)
+    if want and "--vram-reserve-mib" not in args:
+        cfg["args"] = args + ["--vram-reserve-mib", str(want)]
+        changed["reserve"] = int(want)
+    if card < 8192 and "mtp" not in cfg:  # the draft layer takes ~1 GB: a 6 GB card needs it for the prompt instead
+        cfg["mtp"] = False
+        changed["mtp"] = False
+    if changed:
+        jsave(cfg_path, cfg)
+    return changed or None
 
 
 def serve(alias):

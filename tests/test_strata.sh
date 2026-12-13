@@ -125,10 +125,11 @@ a = s.fit_card(p); b = s.fit_card(p)
 json.dump({"args": []}, open(p + "2", "w"))
 s.nvidia = lambda: "Tesla V100S-PCIE-32GB, 595.112.07, 32768 MiB\nTesla V100S-PCIE-32GB, 595.112.07, 32768 MiB"
 c = s.fit_card(p + "2")
-print(a, b, c, json.load(open(p))["args"])
+d = json.load(open(p))
+print(a == {"reserve": 1800, "mtp": False}, b, c, d["args"], d["mtp"])
 PY
 )
-ok "a small card keeps room for long prompts (once, big cards untouched)" '[ "$FIT" = "1800 None None ['"'"'--foo'"'"', '"'"'--vram-reserve-mib'"'"', '"'"'1800'"'"']" ]'
+ok "a small card keeps room for long prompts (once, big cards untouched)" '[ "$FIT" = "True None None ['"'"'--foo'"'"', '"'"'--vram-reserve-mib'"'"', '"'"'1800'"'"'] False" ]'
 ok "the add-on manager has the switch" 'python3 -m py_compile tools/monolith-addons && grep -q "strata on|off|auto" tools/monolith-addons'
 ok "the dashboard has the panel" 'grep -q "ENGINE BOOST" dashboard/monolith-dashboard.py && python3 -m py_compile dashboard/monolith-dashboard.py'
 kill $FG $FL $FS 2>/dev/null; wait 2>/dev/null

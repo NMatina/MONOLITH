@@ -1,5 +1,9 @@
 # Changelog
 
+## 7.9 (2026-12-12)
+
+- ENGINE BOOST on cards under 8 GB starts PolyStrata without its draft layer (MTP, ~1 GB): on the 6 GB card a long prompt still lacked 598 MiB with the expert cache already empty.
+
 ## 7.8 (2026-12-12)
 
 - ENGINE BOOST on small cards: PolyStrata keeps 1.8 GB free on cards under 8 GB (1.2 GB under 12 GB), so a long prompt's buffers fit ("no VRAM for a prompt's buffers" on the 6 GB card made the first race fail).

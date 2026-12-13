@@ -30,3 +30,5 @@ jobs:
         run: bash tests/test_skills.sh
       - name: Engine boost tests
         run: bash tests/test_strata.sh
+      - name: Engines tests
+        run: bash tests/test_engines.sh

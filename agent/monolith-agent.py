@@ -783,112 +783,53 @@ def _workflows():
     return out
 
 
-def picture_models():
-    """The picture recipes MONOLITH can draw with, and whether their model files are downloaded yet."""
-    ws = _workflows()
-    if not ws:
-        return "no picture recipes found"
-    return "\n".join(f"{n}: {'READY' if m['ready'] else 'model not downloaded yet'} - {m.get('about', '')}" for n, (m, _) in ws.items())
-
-
-def _free_gpu_for_pictures():
-    """On a small card (under 16 GB) the brain and ComfyUI cannot both fit: unload the brain's models (the router loads them
-    again on the next chat) and wait for ComfyUI, which restarts by itself once the card has room."""
-    try:
-        mibs = [int(x) for x in subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-                                               capture_output=True, text=True, timeout=20).stdout.split()]
-    except Exception:
-        return ""
-    if not mibs or max(mibs) >= 16000:
-        return ""
-    brain = "http://127.0.0.1:%s" % os.environ.get("MONOLITH_PORT", "18080")
-    freed = []
-    try:
-        with urllib.request.urlopen(brain + "/models", timeout=5) as r:
-            for m in json.load(r).get("data", []):
-                st = m.get("status") or {}
-                if (st.get("value") if isinstance(st, dict) else st) in ("loaded", "loading"):
-                    req = urllib.request.Request(brain + "/models/unload", data=json.dumps({"model": m["id"]}).encode(),
-                                                 headers={"Content-Type": "application/json"}, method="POST")
-                    urllib.request.urlopen(req, timeout=60).read()
-                    freed.append(m["id"])
-    except Exception:
-        pass
-    try:  # the engine boost: PolyStrata servers give the card back too
-        st = json.load(open(os.path.join(DATA, "state", "strata.json")))
-        for alias, m in (st.get("models") or {}).items():
-            if m.get("ready") and m.get("port"):
-                req = urllib.request.Request("http://127.0.0.1:%d/unload?wait=60" % m["port"], data=b"{}",
-                                             headers={"Content-Type": "application/json"}, method="POST")
-                try:
-                    if json.load(urllib.request.urlopen(req, timeout=70)).get("status") == "unloaded":
-                        freed.append(alias + " (PolyStrata)")
-                except Exception:
-                    pass
-    except (OSError, ValueError):
-        pass
-    for _ in range(45):  # ComfyUI comes back within ~10 s of the card having room
-        try:
-            urllib.request.urlopen(COMFY + "/system_stats", timeout=3).read()
-            break
-        except Exception:
-            time.sleep(2)
-    return (" (freed the GPU for it: unloaded %s; the brain loads again on the next chat)" % ", ".join(freed)) if freed else ""
+ENGINES = os.environ.get("MONOLITH_ENGINES_URL", "http://127.0.0.1:8836")
 
 
 def draw_image(prompt, width=None, height=None, steps=None, seed=None, negative="", recipe=""):
-    """Draw a picture on this computer (ComfyUI). Returns where the PNG was saved (~/Pictures/MONOLITH). Describe the picture
-    in detail: subject, setting, light, style, any text to put in it."""
+    """Draw a picture through MONOLITH's image engine (whatever system and model the dashboard has selected). Returns the
+    saved files and a Markdown image to show the user. Describe the picture in detail: subject, setting, light, style, text."""
     if perms()["studio"] == "off":
         return "the studio is switched off in the MONOLITH dashboard (Harness > Hands)"
-    ws = _workflows()
-    pick = ws.get(recipe) if recipe else next((v for v in ws.values() if v[0]["ready"]), None)
-    if not pick:
-        return "no picture model is downloaded yet (see picture_models); ask the user to get one in the Studio add-on"
-    meta, w = pick
-    d = meta.get("defaults", {})
-    vals = {"prompt": str(prompt), "negative": str(negative or ""), "width": int(width or d.get("width", 1024)),
-            "height": int(height or d.get("height", 1024)), "steps": int(steps or d.get("steps", 8)),
-            "seed": int(seed) if seed not in (None, "", -1) else secrets.randbelow(2**31), "prefix": "monolith/" + time.strftime("%Y%m%d-%H%M%S")}
-
-    def fill(x):
-        if isinstance(x, dict):
-            return {k: fill(v) for k, v in x.items() if k != "_monolith"}
-        if isinstance(x, list):
-            return [fill(v) for v in x]
-        if isinstance(x, str) and x.startswith("{{") and x.endswith("}}"):
-            return vals.get(x[2:-2], x)
-        return x
-    graph = fill(w)
-    freed = _free_gpu_for_pictures()
-    try:
-        req = urllib.request.Request(COMFY + "/prompt", data=json.dumps({"prompt": graph, "client_id": "monolith-hands"}).encode(),
-                                     headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=30) as r:
-            pid = json.load(r)["prompt_id"]
-    except urllib.error.HTTPError as e:
-        return "ComfyUI refused the picture: " + e.read().decode(errors="replace")[:800]
-    except Exception as e:
-        return f"ComfyUI is not answering ({type(e).__name__}: {e}); switch it on in the dashboard (Harness > Add-ons > ComfyUI)"
+    body = {"prompt": str(prompt), "size": "%dx%d" % (int(width or 1024), int(height or 1024)), "n": 1,
+            "model": (recipe if "/" in str(recipe) else "comfyui/" + recipe) if recipe else "monolith-image"}
+    for k, v in (("steps", steps), ("seed", seed), ("negative", negative)):
+        if v not in (None, ""):
+            body[k] = v
+    req = urllib.request.Request(ENGINES + "/v1/images/generations", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
     t0 = time.time()
-    while time.time() - t0 < 1800:
-        time.sleep(2)
+    try:
+        with urllib.request.urlopen(req, timeout=1900) as r:
+            res = json.load(r)
+    except urllib.error.HTTPError as e:
         try:
-            with urllib.request.urlopen(f"{COMFY}/history/{pid}", timeout=15) as r:
-                h = json.load(r).get(pid)
+            return "the picture failed: " + json.load(e).get("error", {}).get("message", "")[:800]
         except Exception:
-            continue
-        if not h:
-            continue
-        st = (h.get("status") or {})
-        if st.get("status_str") == "error":
-            msgs = [m for m in st.get("messages", []) if m and m[0] == "execution_error"]
-            return "the picture failed: " + json.dumps(msgs[-1][1] if msgs else st)[:800]
-        imgs = [i for o in (h.get("outputs") or {}).values() for i in o.get("images", [])]
-        if imgs:
-            paths = [os.path.join(PICTURES, i.get("subfolder", ""), i["filename"]) for i in imgs]
-            return (f"drew {len(paths)} picture(s) with {meta.get('name')} in {int(time.time() - t0)}s (seed {vals['seed']}){freed}:\n" + "\n".join(paths))
-    return f"still drawing after 30 minutes (ComfyUI job {pid}); look in {PICTURES} later"
+            return "the picture failed: HTTP %s" % e.code
+    except Exception as e:
+        return f"MONOLITH's image engine is not answering ({type(e).__name__}: {e}); the monolith-engines service runs it"
+    m = res.get("monolith") or {}
+    paths, urls = m.get("paths") or [], m.get("urls") or []
+    via = "%s/%s" % (m.get("provider"), m.get("model"))
+    extra = (" (the selected engine failed, so: %s)" % "; ".join(m["fell_back"])) if m.get("fell_back") else ""
+    return ("drew %d picture(s) with %s in %ds%s%s:\n%s\nShow it to the user with: %s"
+            % (len(paths), via, int(time.time() - t0), m.get("note") or "", extra, "\n".join(paths),
+               " ".join("![picture](%s)" % u for u in urls)))
+
+
+def picture_models():
+    """The picture engines and models MONOLITH can draw with, which one is selected, and whether each is ready."""
+    try:
+        with urllib.request.urlopen(ENGINES + "/engines", timeout=15) as r:
+            st = json.load(r).get("image", {})
+    except Exception as e:
+        return f"the image engine is not answering ({e})"
+    lines = ["selected: %s / %s (using %s / %s)" % (st.get("provider"), st.get("model"), st["using"]["provider"], st["using"]["model"])]
+    for p in st.get("providers", []):
+        lines.append("%s (%s): %s" % (p["name"], "up" if p["healthy"] else "down",
+                                      ", ".join("%s%s" % (m["id"], "" if m["ready"] else " (not downloaded)") for m in p["models"]) or "no models"))
+    return "\n".join(lines)
 
 
 def blender_run(script, blend_file="", timeout=600):

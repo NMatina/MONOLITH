@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 7.3 · 2026-12-12"
-RELEASE = "7.3"
+VERSION = "MONOLITH 7.4 · 2026-12-12"
+RELEASE = "7.4"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -609,6 +609,22 @@ def swarm_start_ui(body):
     r = swarm_call("start", goal)
     return {"msg": f"Swarm started ({r.get('id')}). Workers run on your brain, then @verifier checks them." if isinstance(r, dict) and r.get("id") else f"could not start: {r}", "id": (r or {}).get("id") if isinstance(r, dict) else None}
 
+
+
+def engines_call(method, path, body=None, timeout=30):
+    try:
+        req = urllib.request.Request("http://127.0.0.1:8836" + path, method=method,
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            return {"msg": json.load(e).get("error", {}).get("message", "failed")}
+        except Exception:
+            return {"msg": "HTTP %s" % e.code}
+    except Exception as e:
+        return {"msg": "the engines service is not answering (%s)" % e, "down": True}
 
 
 def studio_draw(body):
@@ -2401,7 +2417,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 7.3">7.3</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 7.4">7.4</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2503,6 +2519,8 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <label class=g><input type=checkbox id=wu-night style="flex:none;width:auto" onchange="wuSet('webui_nightly',this.checked)"> incl. Open WebUI</label>
 <button onclick="wuGo()">⬆ Update everything now</button>
 <div class=g id=wu-list style="flex-basis:100%;font-size:.85em;margin-top:.3em"></div></div>
+<div class=hchat id=hengines style="margin-top:.5em;border-color:#58a6ff;background:rgba(88,166,255,.07);flex-wrap:wrap"><b style="color:#79c0ff">🧩 ENGINES</b><span class=g>one door per kind of work; pick what sits behind it. Every app (chat, agents, Studio) uses the door, so switching changes nothing in them.</span>
+<div id=en-rows style="flex-basis:100%;margin-top:.3em"></div></div>
 <div class=hchat id=hboost style="margin-top:.5em;border-color:#f0883e;background:rgba(240,136,62,.07);flex-wrap:wrap"><b style="color:#ffa657">⚡ ENGINE BOOST</b><span class=g>PolyStrata (Strata engine) beside llama.cpp</span>
 <span id=sb-modes><button data-m=off onclick="sbSet('off')" title="No gate: llama.cpp answers everything, exactly as before">Off</button><button data-m=on onclick="sbSet('on')" title="Every slot PolyStrata can serve goes to PolyStrata">On</button><button data-m=auto onclick="sbSet('auto')" title="A slot goes to PolyStrata only where a race on THIS computer showed it faster with right answers; anything it can't handle (images, other models) stays on llama.cpp">Auto</button></span>
 <button id=sb-install onclick="sbSet('install')" title="Download PolyStrata's latest release and set it up for every slot it can serve (uses your model files in place)">⬇ Install</button>
@@ -2611,7 +2629,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">7.3</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">7.4</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2740,6 +2758,21 @@ const sg=document.getElementById('sk-sugg');if(sg)sg.innerHTML=(r.suggestions||[
 const l=document.getElementById('sk-list');if(l)l.innerHTML=(r.skills||[]).map(k=>`<div><b>${esc(k.name)}</b> <span class=g>v${esc(k.version)}${k.builtin?' · built in':''}</span> ${esc(k.description)}</div>`).join('')||'<span class=g>no skills yet</span>'}catch(e){}}
 async function skAns(id,answer){const r=await hhPost('/skills/answer',{id,answer});toast(r.msg);skLoad()}
 setTimeout(skLoad,2700);setInterval(skLoad,60000);
+var EN=null;const EN_CAPS={image:'🖼 Pictures'};
+async function enLoad(){try{EN=await fetch('/engines/state').then(r=>r.json())}catch(e){return}const box=document.getElementById('en-rows');if(!box)return;
+if(!EN||EN.down||EN.msg){box.innerHTML='<span class=g>'+esc((EN&&EN.msg)||'engines service not answering')+'</span>';return}
+box.innerHTML=Object.entries(EN).map(([cap,c])=>{const pv=c.providers.find(p=>p.name===c.provider)||c.providers[0];
+const popt=c.providers.map(p=>`<option value="${p.name}" ${p.name===c.provider?'selected':''}>${esc(p.title)}${p.healthy?'':' (not running)'}</option>`).join('');
+const mopt=['<option value=auto>auto (the best ready model)</option>'].concat((pv.models||[]).map(m=>`<option value="${esc(m.id)}" ${m.id===c.model?'selected':''} ${m.ready?'':'disabled'}>${esc(m.id)}${m.ready?'':' (not downloaded)'}</option>`)).join('');
+const api=pv.name==='openai-compatible'?`<div style="margin:.3em 0"><input id=en-url-${cap} placeholder="URL, e.g. http://other-pc:8080/v1" value="${esc(pv.settings.base_url||'')}" style="width:18em"> <input id=en-key-${cap} placeholder="API key (optional)" value="${esc(pv.settings.api_key||'')}" style="width:10em"> <input id=en-mod-${cap} placeholder="model name (optional)" value="${esc(pv.settings.model||'')}" style="width:10em"> <button onclick="enApi('${cap}')">Save</button></div>`:'';
+return `<div style="padding:.3em 0;border-top:1px solid #30363d"><b>${EN_CAPS[cap]||esc(cap)}</b> → <select onchange="enSel('${cap}',this.value,'auto')">${popt}</select> <select onchange="enSel('${cap}','${pv.name}',this.value)">${mopt}</select>
+<span class=g>now: ${esc(c.using.provider)} / ${esc(c.using.model||'none ready')} · ${pv.healthy?'<span style="color:#3fb950">running</span>':'<span style="color:#f85149">not running</span>'}</span>
+<label class=g title="Nightly: update the systems and pull new versions of the selected model family"><input type=checkbox ${c.update!=='off'?'checked':''} onchange="enOpt('${cap}','update',this.checked?'everything':'off')"> self-update</label>
+<label class=g title="If the selected one fails, another ready engine answers"><input type=checkbox ${c.fallback?'checked':''} onchange="enOpt('${cap}','fallback',this.checked)"> fallback</label>${api}</div>`}).join('')}
+async function enSel(cap,provider,model){const r=await hhPost('/engines/select',{cap,provider,model});toast(r.msg||'done');enLoad()}
+async function enOpt(cap,key,value){const r=await hhPost('/engines/set',{cap,provider:'*',key,value});toast(r.msg||'saved');enLoad()}
+async function enApi(cap){for(const [k,id] of [['base_url','en-url-'],['api_key','en-key-'],['model','en-mod-']]){const v=document.getElementById(id+cap).value;if(k==='api_key'&&v==='•••')continue;await hhPost('/engines/set',{cap,provider:'openai-compatible',key:k,value:v})}toast('saved');enLoad()}
+setTimeout(enLoad,3300);setInterval(enLoad,45000);
 var SB=null;
 async function sbLoad(){try{SB=await fetch('/strata/state').then(r=>r.json())}catch(e){return}if(!SB)return;
 document.querySelectorAll('#sb-modes button').forEach(b=>{b.style.outline=b.dataset.m===SB.mode?'2px solid #ffa657':'';b.disabled=!SB.installed&&b.dataset.m!=='off'});
@@ -7658,6 +7691,22 @@ class H(BaseHTTPRequestHandler):
                 return self.send(json.dumps({"err": str(e)}), code=404)
         if u.path == "/art/run":
             return self.send(json.dumps(art_run_view(parse_qs(u.query).get("id", [""])[0]), default=str))
+        if u.path.startswith("/pictures/"):  # 7.4: pictures MONOLITH's image engine made, so chats can show them
+            root = os.path.realpath(os.path.join(HOME, "Pictures", "MONOLITH"))
+            full = os.path.realpath(os.path.join(root, urllib.parse.unquote(u.path[len("/pictures/"):])))
+            ext = os.path.splitext(full)[1].lower()
+            mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(ext)
+            if not full.startswith(root + os.sep) or not mime or not os.path.isfile(full):
+                return self.send("not found", "text/plain", code=404)
+            data = open(full, "rb").read()
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "max-age=86400")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if u.path.startswith("/art/raw/"):
             name = urllib.parse.unquote(u.path[9:])
             try:
@@ -7719,6 +7768,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(wst(), default=str))
         if u.path == "/prompt/state":
             return self.send(json.dumps(prompt_state()))
+        if u.path == "/engines/state":
+            return self.send(json.dumps(engines_call("GET", "/engines", timeout=40)))
         if u.path == "/strata/state":
             return self.send(json.dumps(addons_call("strata", "state", timeout=150), default=str))
         if u.path == "/skills/state":
@@ -7840,6 +7891,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(studio_draw(body)))
         if u == "/prompt/set":
             return self.send(json.dumps(prompt_set(body)))
+        if u in ("/engines/select", "/engines/set"):
+            return self.send(json.dumps(engines_call("POST", u, body, timeout=40)))
         if u == "/strata/set":
             m = str(body.get("m", ""))
             act = {"off": "off", "on": "force", "auto": "auto", "install": "on", "race": "race", "update": "update"}.get(m)
@@ -11271,6 +11324,9 @@ if __name__ == "__main__":
         restore_queue()
     except Exception:
         LOG.error("restore queue failed\n%s", traceback.format_exc())
+    if os.geteuid() == 0 and os.path.exists("/etc/systemd/system/monolith-engines.service"):  # 7.4: the engines' doors
+        threading.Thread(target=lambda: subprocess.run(["systemctl", "enable", "--now", "monolith-engines"],
+                                                       capture_output=True, timeout=60), daemon=True).start()
     if os.geteuid() == 0 and os.path.exists("/etc/systemd/system/monolith-resume.timer"):  # 5.7: resume after reboots
         threading.Thread(target=lambda: subprocess.run(["systemctl", "enable", "--now", "monolith-resume.timer"],
                                                        capture_output=True, timeout=60), daemon=True).start()

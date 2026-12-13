@@ -1,0 +1,14 @@
+[Unit]
+Description=MONOLITH engines (one door per kind of work: pictures now; any system behind it, 127.0.0.1:8836)
+After=network-online.target monolith-gate.service
+
+[Service]
+User=@USER@
+Environment=HOME=@HOME@
+Environment=MONO_DATA=@DATA@
+ExecStart=/usr/bin/python3 -I @PREFIX@/tools/monolith-engines serve
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

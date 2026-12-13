@@ -1,7 +1,11 @@
 {
  "_monolith": {"name": "z-image-turbo", "needs": ["diffusion_models/z_image_turbo_bf16.safetensors", "text_encoders/qwen_3_4b.safetensors", "vae/ae.safetensors"],
                "about": "Z-Image-Turbo (Alibaba Tongyi-MAI, 6B, Apache-2.0): fast photoreal pictures, good English and Chinese text in images. 8 steps.",
-               "defaults": {"width": 1024, "height": 1024, "steps": 8}},
+               "defaults": {"width": 1024, "height": 1024, "steps": 8},
+               "family": "z-image", "version": 1, "rank": 10,
+               "download": [["Comfy-Org/Z-Image-Turbo", "split_files/diffusion_models/z_image_turbo_bf16.safetensors", "diffusion_models"],
+                            ["Comfy-Org/Z-Image-Turbo", "split_files/text_encoders/qwen_3_4b.safetensors", "text_encoders"],
+                            ["Comfy-Org/Z-Image-Turbo", "split_files/vae/ae.safetensors", "vae"]]},
  "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "z_image_turbo_bf16.safetensors", "weight_dtype": "default"}},
  "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "lumina2", "device": "default"}},
  "3": {"class_type": "VAELoader", "inputs": {"vae_name": "ae.safetensors"}},

@@ -1,0 +1,575 @@
+#!/usr/bin/python3 -I
+"""MONOLITH engines: one door for each kind of work, any system behind it, chosen in the dashboard.
+
+  monolith-engines serve                         the gateway on 127.0.0.1:8836 (the monolith-engines service)
+  monolith-engines state                         JSON: each capability, its providers and models, what is selected
+  monolith-engines select CAP PROVIDER [MODEL]   point a capability at a provider (and model; "auto" = the best ready one)
+  monolith-engines set CAP PROVIDER KEY VALUE    a provider setting (for example base_url / api_key / model of an API)
+  monolith-engines update                        update every provider's software and models (nightly)
+  monolith-engines link-webui                    point Open WebUI's image generation at this door
+  monolith-engines image "a prompt" [WxH]        draw through the image door
+
+Every app talks to the door, never to a system behind it, so changing the system or the model changes nothing in the
+apps. Doors (OpenAI-style, so most apps can use them as they are):
+  POST /v1/images/generations   model "monolith-image" (or empty) = whatever is selected; "<provider>/<model>" picks one
+  GET  /v1/models               every model behind every door
+  GET  /files/<path>            the files the engines made (pictures: ~/Pictures/MONOLITH)
+  GET  /engines                 state;  POST /engines/select {cap, provider, model};  POST /engines/set {cap, provider, key, value}
+Capabilities so far: image. The next ones (video, speech, transcription, music, 3D) plug in the same way: a door, providers.
+"""
+import base64, hashlib, http.client, json, os, re, secrets, subprocess, sys, threading, time, urllib.error, urllib.parse, \
+    urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOME = os.path.expanduser("~")
+CFG_DIR = os.environ.get("MONOLITH_CONFIG_DIR") or os.path.join(HOME, ".config", "monolith")
+DATA = os.environ.get("MONO_DATA") or os.path.join(HOME, "monolith")
+CONF = os.path.join(CFG_DIR, "engines.json")
+PORT = int(os.environ.get("MONOLITH_ENGINES_PORT", "8836"))
+PREFIX = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+PICTURES = os.environ.get("MONOLITH_PICTURES") or os.path.join(HOME, "Pictures", "MONOLITH")
+COMFY = os.environ.get("MONOLITH_COMFY_URL", "http://127.0.0.1:8188")
+COMFY_MODELS = os.path.expanduser(os.environ.get("MONOLITH_COMFY_MODELS", "~/models/comfyui"))
+RECIPE_DIRS = [d for d in (os.environ.get("MONOLITH_RECIPES"), os.path.join(PREFIX, "studio", "workflows"),
+                           os.path.join(CFG_DIR, "workflows")) if d]
+PUBLIC = os.environ.get("MONOLITH_PUBLIC_URL", "http://monolith")   # how a browser reaches the dashboard
+
+DEFAULTS = {"image": {"provider": "comfyui", "model": "auto", "update": "everything", "fallback": True,
+                      "providers": {"openai-compatible": {"base_url": "", "api_key": "", "model": ""}}}}
+
+
+def conf():
+    try:
+        c = json.load(open(CONF))
+    except (OSError, ValueError):
+        c = {}
+    for cap, d in DEFAULTS.items():
+        cur = c.setdefault(cap, {})
+        for k, v in d.items():
+            if k == "providers":
+                for p, pv in v.items():
+                    cur.setdefault("providers", {}).setdefault(p, {})
+                    for kk, vv in pv.items():
+                        cur["providers"][p].setdefault(kk, vv)
+            else:
+                cur.setdefault(k, v)
+    return c
+
+
+def save_conf(c):
+    os.makedirs(CFG_DIR, exist_ok=True)
+    tmp = CONF + ".%d" % os.getpid()
+    with open(tmp, "w") as f:
+        json.dump(c, f, indent=1)
+    os.replace(tmp, CONF)
+
+
+def size_of(s, default=(1024, 1024)):
+    m = re.match(r"^\s*(\d{2,5})\s*[xX*]\s*(\d{2,5})\s*$", str(s or ""))
+    if not m:
+        return default
+    w, h = int(m.group(1)), int(m.group(2))
+    return max(256, min(w, 2048)) // 16 * 16, max(256, min(h, 2048)) // 16 * 16
+
+
+def url_for(path):
+    rel = os.path.relpath(path, PICTURES)
+    return PUBLIC.rstrip("/") + "/pictures/" + urllib.parse.quote(rel)
+
+
+# ------------------------------------------------------------------ image providers
+class ComfyUI:
+    """Pictures drawn on this computer by ComfyUI, with MONOLITH's recipes (studio/workflows). Updates itself nightly."""
+    name, title = "comfyui", "ComfyUI on this computer"
+
+    def recipes(self):
+        out = {}
+        for d in RECIPE_DIRS:
+            if not os.path.isdir(d):
+                continue
+            for f in sorted(os.listdir(d)):
+                if not f.endswith(".json"):
+                    continue
+                try:
+                    w = json.load(open(os.path.join(d, f)))
+                except (OSError, ValueError):
+                    continue
+                meta = dict(w.get("_monolith") or {})
+                name = meta.get("name") or f[:-5]
+                meta["ready"] = all(os.path.exists(os.path.join(COMFY_MODELS, n)) for n in meta.get("needs", []))
+                out[name] = (meta, w)
+        return out
+
+    def models(self):
+        return [{"id": n, "ready": m["ready"], "about": m.get("about", ""), "family": m.get("family", n),
+                 "version": m.get("version", 1), "rank": m.get("rank", 0)} for n, (m, _) in self.recipes().items()]
+
+    def best(self):
+        ready = [m for m in self.models() if m["ready"]]
+        return max(ready, key=lambda m: (m["rank"], m["version"]))["id"] if ready else None
+
+    def health(self):
+        try:
+            with urllib.request.urlopen(COMFY + "/system_stats", timeout=4) as r:
+                return r.status == 200
+        except Exception:
+            return False
+
+    def free_gpu(self):
+        """On a card under 16 GB the brain and ComfyUI cannot both fit: unload the brain (llama.cpp and PolyStrata load
+        again on the next chat) and wait for ComfyUI, which restarts by itself once the card has room."""
+        try:
+            mibs = [int(x) for x in subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                                                   capture_output=True, text=True, timeout=20).stdout.split()]
+        except Exception:
+            mibs = []
+        if not mibs or max(mibs) >= 16000:
+            return ""
+        freed = []
+        brain = "http://127.0.0.1:%s" % os.environ.get("MONOLITH_PORT", "18080")
+        try:
+            with urllib.request.urlopen(brain + "/models", timeout=5) as r:
+                for m in json.load(r).get("data", []):
+                    st = m.get("status") or {}
+                    if (st.get("value") if isinstance(st, dict) else st) in ("loaded", "loading"):
+                        req = urllib.request.Request(brain + "/models/unload", data=json.dumps({"model": m["id"]}).encode(),
+                                                     headers={"Content-Type": "application/json"}, method="POST")
+                        urllib.request.urlopen(req, timeout=60).read()
+                        freed.append(m["id"])
+        except Exception:
+            pass
+        try:
+            st = json.load(open(os.path.join(DATA, "state", "strata.json")))
+            for alias, m in (st.get("models") or {}).items():
+                if m.get("ready") and m.get("port"):
+                    req = urllib.request.Request("http://127.0.0.1:%d/unload?wait=60" % m["port"], data=b"{}",
+                                                 headers={"Content-Type": "application/json"}, method="POST")
+                    try:
+                        urllib.request.urlopen(req, timeout=70).read()
+                    except Exception:
+                        pass
+        except (OSError, ValueError):
+            pass
+        for _ in range(45):
+            if self.health():
+                break
+            time.sleep(2)
+        return (" (freed the GPU: unloaded %s; the brain loads again on the next chat)" % ", ".join(freed)) if freed else ""
+
+    def generate(self, model, prompt, width, height, n=1, steps=None, seed=None, negative="", **_):
+        rs = self.recipes()
+        if model not in rs:
+            raise RuntimeError("ComfyUI has no recipe %r (recipes: %s)" % (model, ", ".join(rs) or "none"))
+        meta, w = rs[model]
+        if not meta["ready"]:
+            raise RuntimeError("the %s model files are not downloaded yet" % model)
+        d = meta.get("defaults", {})
+        note = self.free_gpu()
+        out = []
+        base_seed = int(seed) if seed not in (None, "", -1) else secrets.randbelow(2 ** 31)
+        for i in range(max(1, min(int(n or 1), 4))):
+            vals = {"prompt": str(prompt), "negative": str(negative or ""), "width": width or d.get("width", 1024),
+                    "height": height or d.get("height", 1024), "steps": int(steps or d.get("steps", 8)),
+                    "seed": base_seed + i, "prefix": "monolith/" + time.strftime("%Y%m%d-%H%M%S")}
+
+            def fill(x):
+                if isinstance(x, dict):
+                    return {k: fill(v) for k, v in x.items() if k != "_monolith"}
+                if isinstance(x, list):
+                    return [fill(v) for v in x]
+                if isinstance(x, str) and x.startswith("{{") and x.endswith("}}"):
+                    return vals.get(x[2:-2], x)
+                return x
+            req = urllib.request.Request(COMFY + "/prompt", data=json.dumps({"prompt": fill(w), "client_id": "monolith-engines"}).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    pid = json.load(r)["prompt_id"]
+            except urllib.error.HTTPError as e:
+                raise RuntimeError("ComfyUI refused the picture: " + e.read().decode(errors="replace")[:600])
+            t0 = time.time()
+            while True:
+                if time.time() - t0 > 1800:
+                    raise RuntimeError("still drawing after 30 minutes (ComfyUI job %s)" % pid)
+                time.sleep(1.5)
+                try:
+                    with urllib.request.urlopen("%s/history/%s" % (COMFY, pid), timeout=15) as r:
+                        h = json.load(r).get(pid)
+                except Exception:
+                    continue
+                if not h:
+                    continue
+                st = h.get("status") or {}
+                if st.get("status_str") == "error":
+                    msgs = [m for m in st.get("messages", []) if m and m[0] == "execution_error"]
+                    raise RuntimeError("the picture failed: " + json.dumps(msgs[-1][1] if msgs else st)[:600])
+                imgs = [im for o in (h.get("outputs") or {}).values() for im in o.get("images", [])]
+                if imgs:
+                    out += [os.path.join(PICTURES, im.get("subfolder", ""), im["filename"]) for im in imgs]
+                    break
+        return out, note
+
+    def update(self):
+        """Pull new versions of the selected family's model files (hf only downloads what changed upstream)."""
+        tool = os.path.join(PREFIX, "tools", "monolith-models")
+        done = []
+        sel = conf()["image"]
+        want = sel.get("model") if sel.get("provider") == self.name and sel.get("model") not in (None, "", "auto") else None
+        fam = None
+        rs = self.recipes()
+        if want and want in rs:
+            fam = rs[want][0].get("family", want)
+        elif self.best():
+            fam = rs[self.best()][0].get("family", self.best())
+        for name, (meta, _) in rs.items():
+            if meta.get("family", name) != fam:
+                continue
+            for repo, src, dest in meta.get("download", []):
+                if os.path.exists(tool):
+                    r = subprocess.run([tool, "get", repo, os.path.join(COMFY_MODELS, dest), src], capture_output=True,
+                                       text=True, timeout=14400)
+                    done.append("%s: %s" % (os.path.basename(src), "ok" if r.returncode == 0 else (r.stderr or r.stdout)[-160:]))
+        return "; ".join(done) or "nothing to update"
+
+
+class OpenAICompatible:
+    """Any OpenAI-style image API: another computer, LocalAI, stable-diffusion.cpp's server, or a cloud service."""
+    name, title = "openai-compatible", "Any OpenAI-style image API (URL)"
+
+    def cfg(self):
+        return conf()["image"]["providers"].get(self.name, {})
+
+    def models(self):
+        c = self.cfg()
+        if not c.get("base_url"):
+            return []
+        return [{"id": c.get("model") or "default", "ready": True, "about": "%s at %s" % (c.get("model") or "the default model",
+                                                                                     c["base_url"])}]
+
+    def best(self):
+        m = self.models()
+        return m[0]["id"] if m else None
+
+    def health(self):
+        c = self.cfg()
+        if not c.get("base_url"):
+            return False
+        try:
+            req = urllib.request.Request(c["base_url"].rstrip("/") + "/models",
+                                         headers={"Authorization": "Bearer " + (c.get("api_key") or "none")})
+            with urllib.request.urlopen(req, timeout=6) as r:
+                return r.status < 500
+        except urllib.error.HTTPError as e:
+            return e.code < 500
+        except Exception:
+            return False
+
+    def generate(self, model, prompt, width, height, n=1, **_):
+        c = self.cfg()
+        if not c.get("base_url"):
+            raise RuntimeError("no URL set for the OpenAI-style image API")
+        body = {"prompt": prompt, "n": max(1, min(int(n or 1), 4)), "size": "%dx%d" % (width, height),
+                "response_format": "b64_json"}
+        if model and model != "default":
+            body["model"] = model
+        req = urllib.request.Request(c["base_url"].rstrip("/") + "/images/generations", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json",
+                                              "Authorization": "Bearer " + (c.get("api_key") or "none")}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=900) as r:
+                res = json.load(r)
+        except urllib.error.HTTPError as e:
+            raise RuntimeError("the image API refused: %s" % e.read().decode(errors="replace")[:400])
+        out = []
+        os.makedirs(os.path.join(PICTURES, "monolith"), exist_ok=True)
+        for i, item in enumerate(res.get("data") or []):
+            if item.get("b64_json"):
+                raw = base64.b64decode(item["b64_json"])
+            elif item.get("url"):
+                with urllib.request.urlopen(item["url"], timeout=120) as r:
+                    raw = r.read()
+            else:
+                continue
+            p = os.path.join(PICTURES, "monolith", "%s_api_%d.png" % (time.strftime("%Y%m%d-%H%M%S"), i))
+            open(p, "wb").write(raw)
+            out.append(p)
+        if not out:
+            raise RuntimeError("the image API sent no picture")
+        return out, ""
+
+    def update(self):
+        return "updates on its own side"
+
+
+PROVIDERS = {"image": [ComfyUI(), OpenAICompatible()]}
+
+
+def provider(cap, name):
+    return next((p for p in PROVIDERS[cap] if p.name == name), None)
+
+
+def resolve(cap, model_field):
+    """(provider, model) for a request: "monolith-<cap>" or empty = the selection; "<provider>/<model>" = that one."""
+    sel = conf()[cap]
+    if model_field and "/" in model_field:
+        pname, m = model_field.split("/", 1)
+        p = provider(cap, pname)
+        if p:
+            return p, m
+    if model_field and model_field not in ("monolith-" + cap, "auto", ""):
+        for p in PROVIDERS[cap]:
+            if any(x["id"] == model_field for x in p.models()):
+                return p, model_field
+    p = provider(cap, sel["provider"]) or PROVIDERS[cap][0]
+    m = sel.get("model")
+    return p, (p.best() if m in (None, "", "auto") else m)
+
+
+def draw(prompt, size=None, model="", n=1, **extra):
+    """Make pictures through the image door, falling back to another ready provider when the selected one fails."""
+    w, h = size_of(size)
+    p, m = resolve("image", model)
+    tried = []
+    order = [(p, m)]
+    if conf()["image"].get("fallback", True) and not (model and "/" in model):
+        order += [(q, q.best()) for q in PROVIDERS["image"] if q is not p and q.best()]
+    for prov, mod in order:
+        if not mod:
+            tried.append("%s: no ready model" % prov.name)
+            continue
+        try:
+            paths, note = prov.generate(mod, prompt, w, h, n=n, **extra)
+            return {"provider": prov.name, "model": mod, "paths": paths, "note": note,
+                    "fell_back": tried}
+        except Exception as e:
+            tried.append("%s/%s: %s" % (prov.name, mod, e))
+    raise RuntimeError("; ".join(tried) or "no image engine is ready")
+
+
+def state():
+    c = conf()
+    out = {}
+    for cap, provs in PROVIDERS.items():
+        sel = c[cap]
+        p, m = resolve(cap, "")
+        out[cap] = {"provider": sel["provider"], "model": sel.get("model", "auto"), "using": {"provider": p.name, "model": m},
+                    "update": sel.get("update"), "fallback": sel.get("fallback"),
+                    "providers": [{"name": q.name, "title": q.title, "healthy": q.health(), "models": q.models(),
+                                   "settings": {k: ("•••" if k == "api_key" and v else v)
+                                                for k, v in sel["providers"].get(q.name, {}).items()}} for q in provs]}
+    return out
+
+
+def select(cap, pname, model="auto"):
+    c = conf()
+    if cap not in PROVIDERS or not provider(cap, pname):
+        raise RuntimeError("unknown %s/%s" % (cap, pname))
+    c[cap]["provider"], c[cap]["model"] = pname, model or "auto"
+    save_conf(c)
+    return {"msg": "%s now come from %s (%s)" % ({"image": "Pictures"}.get(cap, cap), provider(cap, pname).title, model or "auto")}
+
+
+def set_opt(cap, pname, key, value):
+    c = conf()
+    if key not in ("base_url", "api_key", "model") and pname != "*":
+        raise RuntimeError("unknown setting %s" % key)
+    if pname == "*":
+        if key in ("update", "fallback"):
+            c[cap][key] = value if key == "update" else str(value).lower() in ("1", "true", "yes", "on")
+    else:
+        c[cap]["providers"].setdefault(pname, {})[key] = value
+    save_conf(c)
+    return {"msg": "saved"}
+
+
+def update_all():
+    out = {}
+    for cap, provs in PROVIDERS.items():
+        if conf()[cap].get("update") == "off":
+            out[cap] = "updates off"
+            continue
+        out[cap] = {p.name: p.update() for p in provs}
+    out["webui"] = link_webui()
+    return out
+
+
+# ------------------------------------------------------------------ Open WebUI: its image generation uses this door
+WEBUI_LINK = r"""
+import json, re, sqlite3, sys
+inp = json.loads(sys.stdin.read())
+src = open(inp.get("config_py", "/app/backend/open_webui/config.py")).read()
+want = {"ENABLE_IMAGE_GENERATION": True, "IMAGE_GENERATION_ENGINE": "openai", "IMAGES_OPENAI_API_BASE_URL": inp["base"],
+        "IMAGES_OPENAI_API_KEY": "monolith", "IMAGE_GENERATION_MODEL": "monolith-image", "IMAGE_SIZE": "1024x1024",
+        "IMAGE_STEPS": 8}
+paths = {}
+for env in want:
+    m = re.search(r'PersistentConfig\(\s*"%s"\s*,\s*"([^"]+)"' % env, src)
+    if m:
+        paths[env] = m.group(1)
+if "IMAGE_GENERATION_ENGINE" not in paths or "IMAGES_OPENAI_API_BASE_URL" not in paths:
+    print(json.dumps({"ok": False, "why": "this Open WebUI names its image settings differently"})); sys.exit()
+db = sqlite3.connect(inp.get("db", "/app/backend/data/webui.db"))
+row = db.execute("select id, data from config order by id desc limit 1").fetchone()
+data = json.loads(row[1]) if row and row[1] else {}
+changed = False
+for env, p in paths.items():
+    cur, keys = data, p.split(".")
+    for k in keys[:-1]:
+        if not isinstance(cur.get(k), dict):
+            cur[k] = {}
+        cur = cur[k]
+    if cur.get(keys[-1]) != want[env]:
+        cur[keys[-1]] = want[env]
+        changed = True
+if changed:
+    if row:
+        db.execute("update config set data=? where id=?", (json.dumps(data), row[0]))
+    else:
+        db.execute("insert into config (data, version) values (?, 0)", (json.dumps(data),))
+    db.commit()
+print(json.dumps({"ok": True, "changed": changed, "paths": paths}))
+"""
+
+
+def link_webui():
+    try:
+        names = subprocess.run(["docker", "ps", "--format", "{{.Names}} {{.Image}}"], capture_output=True, text=True,
+                               timeout=20).stdout.split("\n")
+    except Exception as e:
+        return "docker: %s" % e
+    webui = next((ln.split()[0] for ln in names if "open-webui" in ln), None)
+    if not webui:
+        return "Open WebUI is not running"
+    p = subprocess.run(["docker", "exec", "-i", "-w", "/app/backend", webui, "python3", "-c", WEBUI_LINK],
+                       input=json.dumps({"base": "http://127.0.0.1:%d/v1" % PORT}), capture_output=True, text=True, timeout=90)
+    try:
+        out = json.loads((p.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return "could not set Open WebUI: %s" % (p.stderr or p.stdout)[-300:]
+    if out.get("ok") and out.get("changed"):
+        subprocess.run(["docker", "restart", webui], capture_output=True, timeout=120)
+        return "Open WebUI's image generation now uses MONOLITH's image door"
+    return "Open WebUI already uses the image door" if out.get("ok") else out.get("why", "?")
+
+
+# ------------------------------------------------------------------ the gateway
+def serve():
+    lock = threading.Lock()  # one picture at a time: the card is small
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def j(self, code, obj):
+            b = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                return json.loads(self.rfile.read(n) or b"{}") if n else {}
+            except ValueError:
+                return {}
+
+        def do_GET(self):
+            path = urllib.parse.urlparse(self.path).path
+            if path in ("/health", "/"):
+                return self.j(200, {"ok": True, "engines": list(PROVIDERS)})
+            if path == "/engines":
+                return self.j(200, state())
+            if path == "/v1/models":
+                data = [{"id": "monolith-" + cap, "object": "model", "owned_by": "monolith"} for cap in PROVIDERS]
+                for cap, provs in PROVIDERS.items():
+                    data += [{"id": "%s/%s" % (p.name, m["id"]), "object": "model", "owned_by": p.name, "ready": m["ready"]}
+                             for p in provs for m in p.models()]
+                return self.j(200, {"object": "list", "data": data})
+            if path.startswith("/files/"):
+                rel = urllib.parse.unquote(path[len("/files/"):])
+                full = os.path.realpath(os.path.join(PICTURES, rel))
+                if not full.startswith(os.path.realpath(PICTURES) + os.sep) or not os.path.isfile(full):
+                    return self.j(404, {"error": {"message": "no such file"}})
+                data = open(full, "rb").read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png" if full.endswith(".png") else "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self.j(404, {"error": {"message": "unknown path"}})
+
+        def do_POST(self):
+            path = urllib.parse.urlparse(self.path).path
+            b = self.body()
+            try:
+                if path in ("/v1/images/generations", "/images/generations"):
+                    prompt = str(b.get("prompt") or "").strip()
+                    if not prompt:
+                        return self.j(400, {"error": {"message": "send a prompt"}})
+                    extra = {k: b[k] for k in ("steps", "seed", "negative") if k in b}
+                    with lock:
+                        res = draw(prompt, b.get("size"), b.get("model") or "", b.get("n") or 1, **extra)
+                    items = []
+                    for p in res["paths"]:
+                        if b.get("response_format") == "url":
+                            items.append({"url": "http://127.0.0.1:%d/files/%s" % (PORT, urllib.parse.quote(os.path.relpath(p, PICTURES))),
+                                          "revised_prompt": prompt})
+                        else:
+                            items.append({"b64_json": base64.b64encode(open(p, "rb").read()).decode(), "revised_prompt": prompt})
+                    return self.j(200, {"created": int(time.time()), "data": items,
+                                        "monolith": {"provider": res["provider"], "model": res["model"], "note": res["note"],
+                                                     "fell_back": res["fell_back"], "paths": res["paths"],
+                                                     "urls": [url_for(p) for p in res["paths"]]}})
+                if path == "/engines/select":
+                    return self.j(200, select(str(b.get("cap", "image")), str(b.get("provider", "")), str(b.get("model") or "auto")))
+                if path == "/engines/set":
+                    return self.j(200, set_opt(str(b.get("cap", "image")), str(b.get("provider", "")), str(b.get("key", "")),
+                                               b.get("value", "")))
+            except Exception as e:
+                return self.j(500, {"error": {"message": str(e)[:1000], "type": "server_error"}})
+            self.j(404, {"error": {"message": "unknown path"}})
+
+    class S(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    def first_link():
+        time.sleep(20)
+        try:
+            print("monolith-engines: %s" % link_webui(), flush=True)
+        except Exception as e:
+            print("monolith-engines: Open WebUI link failed: %s" % e, flush=True)
+    threading.Thread(target=first_link, daemon=True).start()
+    print("monolith-engines: doors on 127.0.0.1:%d (%s)" % (PORT, ", ".join(PROVIDERS)), flush=True)
+    S(("127.0.0.1", PORT), H).serve_forever()
+
+
+def main(a):
+    try:
+        if not a or a[0] == "state":
+            print(json.dumps(state(), indent=1))
+        elif a[0] == "serve":
+            serve()
+        elif a[0] == "select" and len(a) >= 3:
+            print(json.dumps(select(a[1], a[2], a[3] if len(a) > 3 else "auto")))
+        elif a[0] == "set" and len(a) == 5:
+            print(json.dumps(set_opt(*a[1:])))
+        elif a[0] == "update":
+            print(json.dumps(update_all(), indent=1))
+        elif a[0] == "link-webui":
+            print(link_webui())
+        elif a[0] == "image" and len(a) >= 2:
+            print(json.dumps(draw(a[1], a[2] if len(a) > 2 else None), indent=1))
+        else:
+            sys.exit(__doc__)
+    except RuntimeError as e:
+        sys.exit("monolith-engines: %s" % e)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

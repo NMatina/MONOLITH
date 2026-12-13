@@ -377,7 +377,7 @@ done
 mkdir -p "$HOME/.config/systemd/user"
 render "$ROOT/services/user/monolith-bootcheck.service" > "$HOME/.config/systemd/user/monolith-bootcheck.service"
 sudo systemctl daemon-reload
-for u in monolith-brain monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor; do
+for u in monolith-brain monolith-dashboard monolith-selfdev monolith-agent monolith-files monolith-doctor monolith-engines; do
     sudo systemctl enable "$u" >/dev/null 2>&1; sudo systemctl restart "$u" && ok "$u running" || warn "$u did not start: journalctl -u $u -n 30"
 done
 # chat app: Open WebUI if you have it, otherwise DeepSeek Harness (asked only once; switch any time in the Harness tab)

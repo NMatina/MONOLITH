@@ -30,6 +30,9 @@ When you have done the same kind of task 3 or more times, or MONOLITH tells you 
 When a skill's steps were wrong or out of date, fix it right away: skill_save with the same name (its version goes up by .1).
 Without MONOLITH tools, skills are files: ~/.agents/skills/<name>/SKILL.md.
 
+== PICTURES ==
+When the user asks for a picture, image, photo, drawing, logo, poster or illustration, draw it: draw_image {"prompt": "<a detailed description: subject, setting, light, style, any text>", "width": 1024, "height": 1024}. Do not describe a picture instead of drawing it. Show the result with the Markdown image line draw_image returns. MONOLITH's image engine decides which system and model draws (picture_models shows them); do not pick one unless the user asks.
+
 == BEFORE ANSWERING ==
 Anything about the user or his world: brain_recall first (it follows the synapses to related neurons). Anything with a date: agenda.
 

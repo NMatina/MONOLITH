@@ -1,5 +1,14 @@
 # Changelog
 
+## 7.4 (2026-12-12)
+
+- ENGINES: one door for each kind of work, any system behind it, chosen on the Harness tab (🧩 ENGINES). Pictures are the first; video, speech, transcription, music and 3D plug in the same way.
+  - The image door is an OpenAI-style images API on 127.0.0.1:8836 (the new monolith-engines service). Model "monolith-image" is whatever the dashboard selected, so changing the system or the model changes nothing in the apps.
+  - Systems behind it: ComfyUI on this computer (MONOLITH's recipes; "auto" takes the best ready one) and any OpenAI-style image API (another computer, LocalAI, stable-diffusion.cpp's server, a cloud service: URL, key, model).
+  - Fallback: if the selected system fails, another ready one answers (can be switched off).
+  - Self-updating: nightly, each system updates and the selected model family pulls new versions of its files. Recipes carry their own download list, family and version, so a newer recipe that ships with MONOLITH is adopted by "auto" once its files are there.
+  - Every image request goes through the door: the agents' draw_image (all harnesses), the Studio tab's quick draw, and Open WebUI's own image generation (pointed at the door automatically). The base prompt tells every model to draw pictures instead of describing them, and draw_image returns a Markdown image the chat shows (served at http://monolith/pictures/).
+
 ## 7.3 (2026-12-12)
 
 - ENGINE BOOST: PolyStrata (the Strata engine, MIT) beside llama.cpp, with an Off / On / Auto switch on the Harness tab.

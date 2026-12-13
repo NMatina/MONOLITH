@@ -1,5 +1,9 @@
 # Changelog
 
+## 7.6 (2026-12-12)
+
+- The ENGINES panel shows whether Open WebUI's image generation is pointed at the image door.
+
 ## 7.5 (2026-12-12)
 
 - Open WebUI's image generation gets pointed at the image door by root (the dashboard at start, every Open WebUI update, the nightly run): the MONOLITH user cannot use Docker, so the engines service could not do it itself.

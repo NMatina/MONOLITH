@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 7.5 · 2026-12-12"
-RELEASE = "7.5"
+VERSION = "MONOLITH 7.6 · 2026-12-12"
+RELEASE = "7.6"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -2417,7 +2417,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 7.5">7.5</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 7.6">7.6</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
@@ -2629,7 +2629,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div id=ml-list></div></div>
 </div></div>
 <div id=aboutm class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class="mwin about" style="height:auto;max-height:88vh;width:min(1000px,94vw);overflow:auto">
-<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">7.5</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
+<div class=mhead><span>⬛ MONOLITH <b style="color:#a371f7">7.6</b></span><button style="margin-left:auto" onclick="document.getElementById('aboutm').classList.remove('open')">✕</button></div>
 <div style="padding:.2em .4em 1em"><div class=g id=about-ver></div>
 <div class=upbox id=upbox><b>UPDATES</b> <span id=up-msg class=g>…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=up-night style="flex:none;width:auto" onchange="upSet(this.checked)"> Update every night <span id=up-at></span></label>
@@ -2766,7 +2766,7 @@ const popt=c.providers.map(p=>`<option value="${p.name}" ${p.name===c.provider?'
 const mopt=['<option value=auto>auto (the best ready model)</option>'].concat((pv.models||[]).map(m=>`<option value="${esc(m.id)}" ${m.id===c.model?'selected':''} ${m.ready?'':'disabled'}>${esc(m.id)}${m.ready?'':' (not downloaded)'}</option>`)).join('');
 const api=pv.name==='openai-compatible'?`<div style="margin:.3em 0"><input id=en-url-${cap} placeholder="URL, e.g. http://other-pc:8080/v1" value="${esc(pv.settings.base_url||'')}" style="width:18em"> <input id=en-key-${cap} placeholder="API key (optional)" value="${esc(pv.settings.api_key||'')}" style="width:10em"> <input id=en-mod-${cap} placeholder="model name (optional)" value="${esc(pv.settings.model||'')}" style="width:10em"> <button onclick="enApi('${cap}')">Save</button></div>`:'';
 return `<div style="padding:.3em 0;border-top:1px solid #30363d"><b>${EN_CAPS[cap]||esc(cap)}</b> → <select onchange="enSel('${cap}',this.value,'auto')">${popt}</select> <select onchange="enSel('${cap}','${pv.name}',this.value)">${mopt}</select>
-<span class=g>now: ${esc(c.using.provider)} / ${esc(c.using.model||'none ready')} · ${pv.healthy?'<span style="color:#3fb950">running</span>':'<span style="color:#f85149">not running</span>'}</span>
+<span class=g>now: ${esc(c.using.provider)} / ${esc(c.using.model||'none ready')} · ${pv.healthy?'<span style="color:#3fb950">running</span>':'<span style="color:#f85149">not running</span>'}</span>${c.webui?`<div class=g style="font-size:11px">Open WebUI: ${esc(c.webui.msg)}</div>`:''}
 <label class=g title="Nightly: update the systems and pull new versions of the selected model family"><input type=checkbox ${c.update!=='off'?'checked':''} onchange="enOpt('${cap}','update',this.checked?'everything':'off')"> self-update</label>
 <label class=g title="If the selected one fails, another ready engine answers"><input type=checkbox ${c.fallback?'checked':''} onchange="enOpt('${cap}','fallback',this.checked)"> fallback</label>${api}</div>`}).join('')}
 async function enSel(cap,provider,model){const r=await hhPost('/engines/select',{cap,provider,model});toast(r.msg||'done');enLoad()}

@@ -357,6 +357,10 @@ def state():
                     "providers": [{"name": q.name, "title": q.title, "healthy": q.health(), "models": q.models(),
                                    "settings": {k: ("•••" if k == "api_key" and v else v)
                                                 for k, v in sel["providers"].get(q.name, {}).items()}} for q in provs]}
+    try:
+        out["image"]["webui"] = json.load(open(os.path.join(DATA, "state", "engines-webui.json")))
+    except (OSError, ValueError, KeyError):
+        pass
     return out
 
 
@@ -557,7 +561,16 @@ def main(a):
         elif a[0] == "update":
             print(json.dumps(update_all(), indent=1))
         elif a[0] == "link-webui":
-            print(link_webui())
+            msg = link_webui()
+            if "needs root" not in msg:  # remember the last real answer so the ENGINES panel can show it
+                try:
+                    f = os.path.join(DATA, "state", "engines-webui.json")
+                    os.makedirs(os.path.dirname(f), exist_ok=True)
+                    json.dump({"msg": msg, "at": int(time.time())}, open(f, "w"))
+                    os.chmod(f, 0o644)
+                except OSError:
+                    pass
+            print(msg)
         elif a[0] == "image" and len(a) >= 2:
             print(json.dumps(draw(a[1], a[2] if len(a) > 2 else None), indent=1))
         else:

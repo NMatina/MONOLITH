@@ -70,6 +70,16 @@ function fits(man, env) {
   return checks.every(([r, v]) => { try { return semver.satisfies(v, r, SAT); } catch { return false; } });
 }
 
+// stricter test for moving DSH: a DSH package the plugin needs that runs today but the new DSH no longer ships
+// counts as a misfit (fits() skips peers that are not there, so this case would slip through)
+function fitsMove(man, env, cur) {
+  if (!man) return null;
+  for (const [p, r] of Object.entries(man.peerDependencies || {})) {
+    if (p.startsWith("@deepseek-ai/") && cur[p] && !env[p] && !man.peerDependenciesMeta?.[p]?.optional) return false;
+  }
+  return fits(man, env);
+}
+
 function newest(meta, current, env) {
   const latest = meta?.["dist-tags"]?.latest;
   if (!latest) return null;
@@ -115,9 +125,10 @@ async function main() {
     const env = envFor(latestDsh, dshMeta);
     for (const p of plugins) {
       const man = installedManifest(p.name);
-      const curFits = man ? fits(man, env) : null;
+      const curFits = man ? fitsMove(man, env, cur) : null;
       if (curFits !== false) continue;  // fits, or declares nothing (the trial start checks those)
-      if (p.git || !metas[p.name] || !newest(metas[p.name], p.spec.replace(/^[\^~=]/, ""), env))
+      const up = !p.git && metas[p.name] && newest(metas[p.name], p.spec.replace(/^[\^~=]/, ""), env);
+      if (!up || fitsMove(metas[p.name].versions?.[up.version], env, cur) === false)
         blocked.push({ name: p.name, why: `no release supports DSH ${latestDsh} yet` });
     }
     if (!blocked.length) target = latestDsh;

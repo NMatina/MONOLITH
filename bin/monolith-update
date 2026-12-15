@@ -196,6 +196,18 @@ harness_update() {
         U env PATH="$PREFIX/node/bin:/usr/bin:/bin" DSH_HOME="$MONO_HOME/.dsh" "$PREFIX/node/bin/dsh" plugin --profile web add "$spec" >>"$LOG" 2>&1 \
             || log "plugin $spec did not update (kept the old one)"
     done
+    python3 -I - "$PLAN" "$P/node_modules" <<'PY' >>"$LOG" 2>&1  # say which plugin moves did not land
+import json, os, sys
+for p in json.load(open(sys.argv[1]))["plugins"]:
+    if p["spec"].startswith("github:"):
+        continue
+    try:
+        have = json.load(open(os.path.join(sys.argv[2], p["name"], "package.json")))["version"]
+    except (OSError, ValueError, KeyError):
+        have = "?"
+    if have != p["target"]:
+        print("plugin %s is at %s, not %s" % (p["name"], have, p["target"]))
+PY
     U "$H" apply >/dev/null 2>>"$LOG"
     if dsh_trial; then
         log "harness updated"

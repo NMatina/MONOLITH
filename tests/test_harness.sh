@@ -80,6 +80,11 @@ check "DSH waits for a GitHub plugin that is not switched on but says it does no
 echo '{"name":"dsh-rewind","engines":{"dsh":">=0.2.2-rc.1"}}' > "$U/prof/node_modules/dsh-rewind/package.json"
 export UP2; UP2=$(PLAN)
 check "DSH moves up when every installed plugin fits" '[ "$UP2" = "0.3.0-rc.2 0" ]'
+echo '{"name":"dsh-pet","version":"1.0.0","peerDependencies":{"@deepseek-ai/dsh-old":"^0.2.0"}}' > "$U/prof/node_modules/dsh-pet/package.json"
+mkdir -p "$U/dsh/node_modules/@deepseek-ai/dsh-old"; echo '{"version":"0.2.1"}' > "$U/dsh/node_modules/@deepseek-ai/dsh-old/package.json"
+export UP4; UP4=$(PLAN)
+check "DSH waits when a plugin needs a DSH part the new DSH no longer ships" '[ "$UP4" = "0.2.2-rc.5 1" ]'
+rm -rf "$U/dsh/node_modules"; echo '{"name":"dsh-pet","version":"1.0.0"}' > "$U/prof/node_modules/dsh-pet/package.json"
 echo '{"versions":["0.3.0-rc.2"]}' > "$U/state/failed-dsh.json"
 export UP3; UP3=$(PLAN)
 check "a DSH version that failed its trial start is never tried again" '[ "$UP3" = "0.2.2-rc.5 1" ]'

@@ -1,5 +1,9 @@
 # Changelog
 
+## 8.2 (2026-12-15)
+
+- A plugin that needs a DSH part the new DSH no longer ships now holds DSH back too. The update log names any plugin update that did not land.
+
 ## 8.1 (2026-12-15)
 
 - Nightly harness updates no longer try a DSH version that installed plugins say they can't run. The check now covers every installed plugin (DSH loads them all), GitHub ones included, not only the switched-on ones. This is why DSH 0.3.0-rc.2 failed its trial start and rolled back.

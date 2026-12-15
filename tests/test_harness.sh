@@ -56,5 +56,34 @@ sys.exit(0 if c["plugin"].get("c") == 1000 and c["current"] > 2000 else 1)
 PY
 check "the relay prices a plugin from two measurements" '[ $? = 0 ]'
 
+# update planner: DSH waits for every installed plugin (GitHub ones too), and never retries a version that failed
+if command -v node >/dev/null && [ -d "$(dirname "$(dirname "$(command -v node)")")/lib/node_modules/npm/node_modules/semver" ]; then
+U="$T/upd"; mkdir -p "$U/dsh" "$U/prof/node_modules/dsh-rewind" "$U/prof/node_modules/dsh-pet" "$U/state"
+echo '{"version":"0.2.2-rc.5"}' > "$U/dsh/package.json"
+echo '{"dependencies":{"dsh-rewind":"github:x/dsh-rewind#v0.26.0","dsh-pet":"^1.0.0"},"dsh":{"profile":{"bundles":["dsh-pet"]}}}' > "$U/prof/package.json"
+echo '{"name":"dsh-rewind","engines":{"dsh":">=0.2.2-rc.1 <0.3.0-0"}}' > "$U/prof/node_modules/dsh-rewind/package.json"
+echo '{"name":"dsh-pet","version":"1.0.0"}' > "$U/prof/node_modules/dsh-pet/package.json"
+cat > "$U/fetch.mjs" <<'JS'
+const reg = {
+  "@deepseek-ai%2Fdsh": {"dist-tags": {"latest": "0.3.0-rc.2"}, versions: {"0.2.2-rc.5": {}, "0.3.0-rc.2": {}}},
+  "dsh-pet": {"dist-tags": {"latest": "1.0.0"}, versions: {"1.0.0": {}}},
+};
+globalThis.fetch = async url => {
+  if (url.includes("api.github.com")) return {ok: true, status: 200, json: async () => [{name: "v0.26.0"}]};
+  const k = Object.keys(reg).find(n => url.endsWith("/" + n));
+  return k ? {ok: true, status: 200, json: async () => reg[k]} : {ok: false, status: 404};
+};
+JS
+PLAN() { node --import "$U/fetch.mjs" "$ROOT/harness/updates.mjs" --dsh "$U/dsh" --profile "$U/prof" --out "$U/state/updates.json" >/dev/null 2>&1; python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print(d['dsh']['target'], len(d['dsh']['blocked']))" "$U/state/updates.json"; }
+export UP1; UP1=$(PLAN)
+check "DSH waits for a GitHub plugin that is not switched on but says it does not fit" '[ "$UP1" = "0.2.2-rc.5 1" ]'
+echo '{"name":"dsh-rewind","engines":{"dsh":">=0.2.2-rc.1"}}' > "$U/prof/node_modules/dsh-rewind/package.json"
+export UP2; UP2=$(PLAN)
+check "DSH moves up when every installed plugin fits" '[ "$UP2" = "0.3.0-rc.2 0" ]'
+echo '{"versions":["0.3.0-rc.2"]}' > "$U/state/failed-dsh.json"
+export UP3; UP3=$(PLAN)
+check "a DSH version that failed its trial start is never tried again" '[ "$UP3" = "0.2.2-rc.5 1" ]'
+fi
+
 echo; echo "passed $PASS, failed $FAIL"
 [ "$FAIL" = 0 ]

@@ -519,7 +519,7 @@ def latest_tag():
 
 
 def sh(cmd, log=None, timeout=7200, cwd=None):
-    print("$ " + " ".join(cmd), flush=True)
+    print("$ " + " ".join(cmd), file=sys.stderr, flush=True)  # stdout carries only the JSON answer
     if log:
         os.makedirs(os.path.dirname(log), exist_ok=True)
         with open(log, "a") as f:
@@ -527,7 +527,7 @@ def sh(cmd, log=None, timeout=7200, cwd=None):
             f.flush()
             r = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=timeout, cwd=cwd)
         return r.returncode
-    return subprocess.run(cmd, timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL).returncode
+    return subprocess.run(cmd, timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL, stdout=sys.stderr).returncode
 
 
 def install(update=False):

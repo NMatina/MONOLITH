@@ -3,8 +3,11 @@
 //   node updates.mjs --dsh <dsh package dir> --profile <DSH profile dir> --out <updates.json>
 //
 // Rules
-//  - DSH follows its "latest" npm tag (no alphas). It only moves up when every plugin that is switched on
-//    has a version that supports the new DSH. Otherwise the plan says which plugins it is waiting for.
+//  - DSH follows its "latest" npm tag (no alphas). It only moves up when every installed plugin (DSH loads them
+//    all, switched on or not, GitHub ones too) has a version that supports the new DSH. Otherwise the plan says
+//    which plugins it is waiting for.
+//  - A DSH version whose trial start failed (state/harness/failed-dsh.json, written by monolith-update) is never
+//    tried again; the next newer release is.
 //  - Each plugin moves to its newest release (up to its "latest" tag) that fits the DSH we will run.
 //  - Plugins installed from GitHub follow their newest vX.Y.Z tag (they declare no ranges; the trial start checks them).
 // It only reads (npm registry, GitHub tags) and writes the plan. monolith-update applies it.
@@ -79,6 +82,17 @@ function newest(meta, current, env) {
   return null;
 }
 
+// what an installed plugin declares, read from the profile's node_modules (GitHub plugins have no registry entry)
+function installedManifest(name) {
+  try { return JSON.parse(fs.readFileSync(path.join(args.profile, "node_modules", name, "package.json"), "utf8")); }
+  catch { return null; }
+}
+
+function failedTargets() {
+  try { return new Set(JSON.parse(fs.readFileSync(path.join(path.dirname(args.out), "failed-dsh.json"), "utf8")).versions || []); }
+  catch { return new Set(); }
+}
+
 async function main() {
   const prof = JSON.parse(fs.readFileSync(path.join(args.profile, "package.json"), "utf8"));
   const deps = prof.dependencies || {};
@@ -94,14 +108,17 @@ async function main() {
   // can DSH move up?
   let target = curDsh;
   const blocked = [];
-  if (semver.gt(latestDsh, curDsh)) {
+  const failed = failedTargets();
+  if (semver.gt(latestDsh, curDsh) && failed.has(latestDsh)) {
+    blocked.push({ name: "@deepseek-ai/dsh", why: `DSH ${latestDsh} did not start cleanly here before; waiting for a newer release` });
+  } else if (semver.gt(latestDsh, curDsh)) {
     const env = envFor(latestDsh, dshMeta);
     for (const p of plugins) {
-      if (p.git || !on.has(p.name) || !metas[p.name]) continue;
-      const installed = p.spec.replace(/^[\^~=]/, "");
-      const curFits = fits(metas[p.name].versions?.[installed], env);
-      if (curFits !== false) continue;
-      if (!newest(metas[p.name], installed, env)) blocked.push({ name: p.name, why: `no release supports DSH ${latestDsh} yet` });
+      const man = installedManifest(p.name);
+      const curFits = man ? fits(man, env) : null;
+      if (curFits !== false) continue;  // fits, or declares nothing (the trial start checks those)
+      if (p.git || !metas[p.name] || !newest(metas[p.name], p.spec.replace(/^[\^~=]/, ""), env))
+        blocked.push({ name: p.name, why: `no release supports DSH ${latestDsh} yet` });
     }
     if (!blocked.length) target = latestDsh;
   }

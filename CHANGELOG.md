@@ -1,5 +1,11 @@
 # Changelog
 
+## 8.1 (2026-12-15)
+
+- Nightly harness updates no longer try a DSH version that installed plugins say they can't run. The check now covers every installed plugin (DSH loads them all), GitHub ones included, not only the switched-on ones. This is why DSH 0.3.0-rc.2 failed its trial start and rolled back.
+- A DSH version that fails its trial start is remembered and never tried again; the next newer release is.
+- PolyStrata's nightly update no longer shows a false error: its setup lines went to the same output as its JSON answer. Setup lines now go to the log side, and the reader takes the last JSON answer.
+
 ## 8.0 (2026-12-15)
 
 - New slot 🔓 UNCENSORED on the Models tab: never the default, it answers only when an app picks `monolith-uncensored`.

@@ -476,10 +476,14 @@ STRATA_MODE = os.path.join(CFG, "strata.json")
 
 def strata_call(*args, timeout=600):
     r = run([STRATA_TOOL] + list(args), user=True, timeout=timeout)
-    try:
-        return json.loads(r.stdout)
-    except ValueError:
-        return {"error": (r.stderr or r.stdout).strip()[-400:]}
+    out = r.stdout or ""
+    # PolyStrata's own setup can print lines before the JSON answer: read the last JSON object in the output
+    for i in [0] + [k + 1 for k in range(len(out) - 1, -1, -1) if out[k] == "\n" and out[k + 1:k + 2] == "{"]:
+        try:
+            return json.loads(out[i:])
+        except ValueError:
+            continue
+    return {"error": (r.stderr or out).strip()[-400:]}
 
 
 def strata_installed():

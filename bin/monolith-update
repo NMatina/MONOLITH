@@ -205,6 +205,17 @@ harness_update() {
         echo '{"ok":true,"updated":true}'
     else
         log "harness trial start failed, rolling back"
+        [ "$TARGET" != "$OLD" ] && python3 -I - "$HSTATE/failed-dsh.json" "$TARGET" <<'PY'  # never retry this DSH version
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    d = {}
+v = d.setdefault("versions", [])
+if sys.argv[2] not in v:
+    v.append(sys.argv[2])
+json.dump(d, open(sys.argv[1], "w"))
+PY
         [ "$TARGET" != "$OLD" ] && dsh_install "$OLD"
         U cp -p "$B/package.json" "$P/package.json"; [ -f "$B/pnpm-lock.yaml" ] && U cp -p "$B/pnpm-lock.yaml" "$P/pnpm-lock.yaml"
         U env PATH="$PREFIX/node/bin:/usr/bin:/bin" DSH_HOME="$MONO_HOME/.dsh" "$PREFIX/node/bin/dsh" plugin --profile web install >>"$LOG" 2>&1 || true

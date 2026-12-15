@@ -1,5 +1,9 @@
 # Changelog
 
+## 8.3 (2026-12-15)
+
+- The real reason every harness update "failed to start": with the harness switched off on the Harness tab, the update's test start was refused, so each update rolled back. The test start now runs the harness once on its own and stops it again, so updates go through while it stays off.
+
 ## 8.2 (2026-12-15)
 
 - A plugin that needs a DSH part the new DSH no longer ships now holds DSH back too. The update log names any plugin update that did not land.

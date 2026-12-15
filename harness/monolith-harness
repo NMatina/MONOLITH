@@ -616,7 +616,7 @@ def relay(signature):
 
 def run():
     st, _ = load_state()
-    if not st["enabled"]:
+    if not st["enabled"] and os.environ.get("MONOLITH_HARNESS_TRIAL") != "1":  # an update's test start runs it anyway
         print("The harness is switched off (dashboard Harness tab, or: monolith harness on)")
         return 0
     if profile_pkg() is None:

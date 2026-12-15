@@ -158,21 +158,33 @@ PY
 chown "$MONO_USER" "$HSTATUS" 2>/dev/null || true; }
 
 dsh_trial() {  # start DSH and make sure it comes up clean; 0 = good
-    local was t0
+    local was t0 unit=monolith-harness on
     was=$(systemctl is-enabled monolith-harness 2>/dev/null || true)
+    on=$(python3 -I -c 'import json,sys; print(1 if json.load(open(sys.argv[1])).get("enabled") else 0)' "$HSTATE/state.json" 2>/dev/null || echo 1)
     t0=$(date +%s)
-    systemctl restart monolith-harness
+    if [ "$on" = 1 ]; then
+        systemctl restart monolith-harness
+    else  # switched off on the Harness tab: test it in a one-off run that is stopped again afterwards (8.3)
+        unit=monolith-harness-trial
+        systemctl stop monolith-harness 2>/dev/null || true
+        systemctl reset-failed "$unit" 2>/dev/null || true
+        systemd-run --unit="$unit" --collect --quiet --uid="$MONO_USER" --setenv=HOME="$MONO_HOME" \
+            --setenv=MONO_DATA="$MONO_DATA" --setenv=MONOLITH_HARNESS_TRIAL=1 "$PREFIX/harness/monolith-harness" run
+    fi
     for _ in $(seq 1 75); do
         sleep 2
         if [ -f "$HSTATE/url" ] && [ "$(stat -c %Y "$HSTATE/url")" -ge "$t0" ]; then
             sleep 6
             if grep -qiE "skipp|error:|failed to|cannot find module" "$HSTATE/dsh.log" 2>/dev/null; then break; fi
             curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:${MONOLITH_HARNESS_PORT:-3080}/" | grep -qE '^(200|303|401)$' || break
+            [ "$unit" = monolith-harness ] || systemctl stop "$unit"
             [ "$was" = enabled ] || systemctl stop monolith-harness
             return 0
         fi
-        systemctl is-failed -q monolith-harness && break
+        systemctl is-failed -q "$unit" && break
+        [ "$unit" = monolith-harness ] || systemctl is-active -q "$unit" || break
     done
+    [ "$unit" = monolith-harness ] || systemctl stop "$unit" 2>/dev/null
     [ "$was" = enabled ] || systemctl stop monolith-harness
     return 1
 }

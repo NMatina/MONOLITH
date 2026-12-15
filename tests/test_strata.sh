@@ -32,10 +32,16 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0); body = json.loads(self.rfile.read(n) or b"{}")
         self.rec("POST " + self.path + " " + str(body.get("model")))
         if self.path.startswith("/unload") or self.path == "/models/unload": return self.j({"status": "unloaded"})
+        if answer == "VRAMERR" and not body.get("stream"):
+            return self.j({"error": {"message": "not enough VRAM to grow the attention cache to 16384 rows", "type": "server_error"}})
         if not body.get("stream"): return self.j({"choices": [{"message": {"content": name}}], "engine": name})
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
         def send(obj):
             b = ("data: " + json.dumps(obj) + "\n\n").encode(); self.wfile.write(b"%x\r\n%s\r\n" % (len(b), b)); self.wfile.flush()
+        if answer == "VRAMERR":
+            send({"choices": [{"delta": {"role": "assistant"}}]})
+            send({"error": {"message": "not enough VRAM to grow the attention cache to 16384 rows"}})
+            b = b"data: [DONE]\n\n"; self.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(b), b)); self.wfile.flush(); return
         time.sleep(delay * 3)
         words = (answer + " " + name).split()
         for w in words:
@@ -132,6 +138,20 @@ PY
 ok "a small card keeps room for long prompts (once, big cards untouched)" '[ "$FIT" = "True None None ['"'"'--foo'"'"', '"'"'--vram-reserve-mib'"'"', '"'"'1800'"'"'] False" ]'
 ok "the add-on manager has the switch" 'python3 -m py_compile tools/monolith-addons && grep -q "strata on|off|auto" tools/monolith-addons'
 ok "the dashboard has the panel" 'grep -q "ENGINE BOOST" dashboard/monolith-dashboard.py && python3 -m py_compile dashboard/monolith-dashboard.py'
+# 8.4: PolyStrata out of card memory, reported inside a normal 200 reply
+setmode on 6; kill $FS; wait $FS 2>/dev/null
+python3 "$T/fake.py" strata $PS 0.005 "VRAMERR" "$T/strata.log" & FS=$!; sleep 0.5
+LONG=$(python3 -c "print('long chat ' * 3000)")
+askl() { curl -s -D "$T/h" "http://127.0.0.1:$PG/v1/chat/completions" -H 'Content-Type: application/json' \
+  -d "{\"model\":\"monolith-high\",\"stream\":$1,\"messages\":[{\"role\":\"user\",\"content\":\"$2\"}]}" > "$T/body"
+  grep -i '^x-monolith-engine' "$T/h" | awk '{print $2}' | tr -d '\r'; }
+ok "a card-memory error inside a streamed 200 reply falls back to llama.cpp" '[ "$(askl true "$LONG")" = llama ] && grep -q llama "$T/body" && ! grep -q VRAM "$T/body"'
+ok "the same inside a plain JSON 200 reply" '[ "$(askl false "$LONG x")" = llama ] && grep -q "\"engine\": \"llama\"" "$T/body"'
+ok "the gate remembers how long a chat this card fits" 'python3 -c "import json;c=json.load(open(\"$MONO_DATA/state/strata-caps.json\"));assert 20000<c[\"monolith-high\"]<30000"'
+kill $FS; wait $FS 2>/dev/null
+python3 "$T/fake.py" strata $PS 0.005 "391 the boat went out" "$T/strata.log" & FS=$!; sleep 0.5
+ok "long chats then go straight to llama.cpp" '[ "$(askl true "$LONG")" = llama ]'
+ok "short chats keep the faster engine" '[ "$(askl true hi)" = strata ] && grep -q "\[DONE\]" "$T/body"'
 kill $FG $FL $FS 2>/dev/null; wait 2>/dev/null
 rm -rf "$T"
 echo "strata: $pass passed, $fail failed"; [ $fail -eq 0 ]

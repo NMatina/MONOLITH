@@ -1,5 +1,11 @@
 # Changelog
 
+## 8.4 (2026-12-15)
+
+- ENGINE BOOST: when PolyStrata runs out of card memory and says so inside a normal reply (a long chat on a small card), the gate now catches it and llama.cpp answers instead. You see the answer, never the error.
+- The gate remembers how long a chat each slot fits in PolyStrata on this card. Longer chats go straight to llama.cpp, shorter ones keep the faster engine (state/strata-caps.json, learned per computer).
+- A card-memory failure no longer benches PolyStrata for 5 minutes; only real crashes do.
+
 ## 8.3 (2026-12-15)
 
 - The real reason every harness update "failed to start": with the harness switched off on the Harness tab, the update's test start was refused, so each update rolled back. The test start now runs the harness once on its own and stops it again, so updates go through while it stays off.

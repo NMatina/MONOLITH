@@ -30,6 +30,7 @@ MODE_FILE = os.path.join(CFG_DIR, "strata.json")
 GATE_FLAG = os.path.join(CFG_DIR, "gate-on")
 STATE = os.path.join(DATA, "state", "strata.json")
 GATE_STATS = os.path.join(DATA, "state", "strata-gate.json")
+CAPS_FILE = os.path.join(DATA, "state", "strata-caps.json")  # 8.4: per slot, the longest request PolyStrata fits here
 LOGS = os.path.join(DATA, "logs")
 SELF = os.path.realpath(__file__)
 
@@ -208,8 +209,27 @@ def has_images(req):
 
 
 # ------------------------------------------------------------------ the decision
-def pick(alias, req, forced=None):
-    """("strata"|"llama", why) for one request."""
+VRAM_ERR = re.compile(r"not enough VRAM|no VRAM|out of (device )?memory|CUDA error|failed to allocate|cudaMalloc", re.I)
+
+
+def load_caps():
+    c = jload(CAPS_FILE, {})
+    return {k: int(v) for k, v in c.items() if isinstance(v, (int, float))} if isinstance(c, dict) else {}
+
+
+def learn_cap(alias, size):
+    """PolyStrata ran out of card memory on a request this big: send this size and bigger to llama.cpp from now on."""
+    new = max(int(size * 0.8), 1)
+    if new < CAPS.get(alias, 1 << 62):
+        CAPS[alias] = new
+        try:
+            jsave(CAPS_FILE, CAPS)
+        except OSError:
+            pass
+
+
+def pick(alias, req, forced=None, size=0):
+    """("strata"|"llama", why) for one request. size: the request's length in bytes (long chats on small cards)."""
     st = state()
     m = (st.get("models") or {}).get(alias)
     if forced in ("llama", "strata"):
@@ -225,6 +245,8 @@ def pick(alias, req, forced=None):
         return "llama", "the request has images (PolyStrata here is set up without vision)"
     if time.time() < DOWN.get(alias, 0):
         return "llama", "PolyStrata failed a moment ago"
+    if size and size > CAPS.get(alias, 1 << 62):
+        return "llama", "this chat is longer than PolyStrata fits on this card"
     if md == "on":
         return "strata", "engine boost is on"
     r = (st.get("races") or {}).get(alias)
@@ -240,6 +262,7 @@ def pick(alias, req, forced=None):
 
 
 FP = {}          # alias -> fingerprint, refreshed by the gate every minute
+CAPS = load_caps()  # alias -> request size (bytes) above which PolyStrata ran out of card memory
 DOWN = {}        # alias -> time until which PolyStrata is skipped after a failure
 
 
@@ -370,8 +393,35 @@ def gate():
             c.request(self.command, self.path, body=body, headers=h)
             return c, c.getresponse()
 
-        def _relay(self, c, r, engine=None):
-            chunked = r.getheader("Content-Length") is None and self.command != "HEAD" and r.status not in (204, 304)
+        def _peek(self, r):
+            """Read the start of PolyStrata's answer. ("error", text) when it is a card-memory failure that came back as
+            a normal reply (status 200), else ("ok", bytes read so far) to send on. Stops at the first real token."""
+            buf = b""
+            ctype = (r.getheader("Content-Type") or "").lower()
+            if "event-stream" not in ctype:  # one JSON answer: read it all
+                buf = r.read()
+                head = buf[:4096].decode("utf-8", "replace")
+                if VRAM_ERR.search(head) and ('"error"' in head or not head.lstrip().startswith("{")):
+                    return "error", head
+                return "ok", buf
+            while len(buf) < 262144:
+                b = r.read1(65536)
+                if not b:
+                    break
+                buf += b
+                text = buf.decode("utf-8", "replace")
+                for ev in text.split("\n\n")[:-1]:
+                    if VRAM_ERR.search(ev):
+                        return "error", ev
+                    if re.search(r'"(content|text|reasoning_content|thinking|partial_json)"\s*:\s*"[^"]', ev):
+                        return "ok", buf
+            if VRAM_ERR.search(buf.decode("utf-8", "replace")):
+                return "error", buf.decode("utf-8", "replace")[-400:]
+            return "ok", buf
+
+        def _relay(self, c, r, engine=None, prefix=None):
+            chunked = (r.getheader("Content-Length") is None or prefix is not None) and self.command != "HEAD" \
+                and r.status not in (204, 304)
             self.send_response(r.status, r.reason)
             for k, v in r.getheaders():
                 if k.lower() in HOP:
@@ -385,6 +435,9 @@ def gate():
                 self.send_header("Content-Length", r.getheader("Content-Length"))
             self.end_headers()
             try:
+                if prefix:
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(prefix), prefix))
+                    self.wfile.flush()
                 if self.command != "HEAD":
                     while True:
                         b = r.read1(65536)
@@ -417,7 +470,8 @@ def gate():
                 except ValueError:
                     req = {}
                 alias = req.get("model") if isinstance(req, dict) else None
-                engine, why = pick(alias, req if isinstance(req, dict) else {}, self.headers.get("X-Monolith-Engine"))
+                engine, why = pick(alias, req if isinstance(req, dict) else {}, self.headers.get("X-Monolith-Engine"),
+                                   len(body))
                 if engine == "strata":
                     port = state()["models"][alias]["port"]
                     owner.enter("strata", switch)
@@ -427,16 +481,25 @@ def gate():
                         except OSError as e:
                             c = r = None
                             err = str(e)
+                        vram = False
                         if r is not None and r.status < 500:
-                            DOWN.pop(alias, None)  # it answers again: stop skipping it
-                            note("strata", alias, why)
-                            return self._relay(c, r, "strata")
-                        err = "HTTP %s" % r.status if r is not None else err
+                            kind, got = self._peek(r)
+                            if kind == "ok":
+                                DOWN.pop(alias, None)  # it answers again: stop skipping it
+                                note("strata", alias, why)
+                                return self._relay(c, r, "strata", prefix=got)
+                            vram, err = True, "out of card memory"  # 8.4: came back as a normal reply
+                        elif r is not None:
+                            vram = bool(VRAM_ERR.search(r.read(4096).decode("utf-8", "replace")))
+                            err = "out of card memory" if vram else "HTTP %s" % r.status
                         if c:
                             c.close()
                     finally:
                         owner.leave()
-                    DOWN[alias] = time.time() + 300
+                    if vram:
+                        learn_cap(alias, len(body))  # long chats go to llama.cpp from now on; short ones stay fast
+                    else:
+                        DOWN[alias] = time.time() + 300
                     why = "PolyStrata failed (%s), so llama.cpp answered" % err
                     note("llama", alias, why, fell_back=True)
                 else:

@@ -1,5 +1,12 @@
 # Changelog
 
+## 8.0 (2026-12-15)
+
+- New slot 🔓 UNCENSORED on the Models tab: never the default, it answers only when an app picks `monolith-uncensored`.
+- Slots can carry an add-on (a LoRA .gguf) on top of their model: `monolith-models lora SLOT FILE|none`. The slot card shows it. A new model in the slot drops the old add-on.
+- First use: Spellbreaker v2 (51 MB) on top of the normal Qwen4-35B-A3B makes the uncensored Qwen4, with no second 60 GB copy on disk.
+- LoRA files are no longer listed as models. Loading a slot first unloads any other slot using the same model file. ENGINE BOOST leaves slots with an add-on to llama.cpp (PolyStrata cannot add a LoRA).
+
 ## 7.9 (2026-12-12)
 
 - ENGINE BOOST on cards under 8 GB starts PolyStrata without its draft layer (MTP, ~1 GB): on the 6 GB card a long prompt still lacked 598 MiB with the expert cache already empty.

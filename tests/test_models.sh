@@ -54,6 +54,18 @@ check "unknown slots are refused" '! "$M" assign mega "$HOME/models/small/Small-
 "$M" assign apocalypse "$HOME/models/small/Small-Q8_0.gguf" >/dev/null 2>&1
 check "APOCALYPSE is never the default and reads from disk" 'sed -n "/^\[monolith-apocalypse\]/,/^$/p" "$I" | grep -q "^fit = off" && ! sed -n "/^\[monolith-apocalypse\]/,/^$/p" "$I" | grep -q "^alias"'
 "$M" assign apocalypse none >/dev/null 2>&1
+mkdir -p "$HOME/models/loras" && printf 'GGUF' > "$HOME/models/loras/Big-uncensored-lora-F16.gguf"
+"$M" assign uncensored "$HOME/models/big/Q6" >/dev/null 2>&1
+check "a LoRA file is not listed as a model" '! "$M" state | grep -q "\"file\": \"Big-uncensored-lora"'
+check "a LoRA needs a model in the slot" '! "$M" lora medium "$HOME/models/loras/Big-uncensored-lora-F16.gguf" 2>/dev/null'
+"$M" lora uncensored "$HOME/models/loras/Big-uncensored-lora-F16.gguf" >/dev/null 2>&1
+check "UNCENSORED gets the model plus its LoRA, never the default" 'sed -n "/^\[monolith-uncensored\]/,/^$/p" "$I" | grep -q "^lora = $HOME/models/loras/Big-uncensored-lora-F16.gguf" && ! sed -n "/^\[monolith-uncensored\]/,/^$/p" "$I" | grep -q "^alias" && sed -n "/^\[monolith-ultra\]/,/^$/p" "$I" | grep -q "^alias = qwen4"'
+check "only that slot gets the LoRA" '[ "$(grep -c "^lora = " "$I")" = 1 ]'
+check "the dashboard state shows the add-on" '"$M" state | python3 -c "import json,sys;d=json.load(sys.stdin);s=[x for x in d[\"slots\"] if x[\"slot\"]==\"uncensored\"][0];sys.exit(0 if s[\"lora\"].endswith(\"lora-F16.gguf\") else 1)"'
+check "the harness does not take UNCENSORED as the strongest slot" 'grep -q "monolith-uncensored" "$P" && grep -q "id: monolith-ultra" "$P"'
+"$M" assign uncensored "$HOME/models/small/Small-Q8_0.gguf" >/dev/null 2>&1
+check "a new model in the slot drops the old LoRA" '! grep -q "^lora = " "$I"'
+"$M" assign uncensored none >/dev/null 2>&1
 "$M" assign ultra none >/dev/null 2>&1; "$M" assign low none >/dev/null 2>&1
 check "clearing every slot goes back to one-model mode" '[ ! -f "$I" ] && ! grep -q "llm-pi-ai" "$P"'
 

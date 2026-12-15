@@ -12,6 +12,7 @@ downloads, and the library of models you can get. The dashboard Models tab drive
   monolith-models stop|resume|remove JOB   pause a download / carry on / stop it and delete its unfinished files
   monolith-models resume-all               carry on every download that stopped by itself (reboot, crash); paused ones stay
   monolith-models delete PATH              delete an installed model (not while a slot uses it)
+  monolith-models lora SLOT FILE|none     put an add-on (LoRA .gguf) on top of a slot's model, e.g. an uncensoring LoRA
   monolith-models preset                   rewrite the brain's slot file (models.ini) and tell the brain
   monolith-models fetch JOBFILE            (internal) the download worker
 
@@ -33,7 +34,10 @@ META = os.path.join(DATA, "state", "models", "gguf-meta.json")
 LIB_CACHE = os.path.join(DATA, "state", "models", "library")
 SLOTS = ["low", "medium", "high", "ultra"]
 APOC = "apocalypse"  # the biggest model you own: never the default, runs only when picked by name, may read from disk
-ALL_SLOTS = SLOTS + [APOC]
+UNC = "uncensored"  # an uncensored brain (often a normal model plus a LoRA): never the default, runs only when picked by name
+ALL_SLOTS = SLOTS + [UNC, APOC]
+EXTRA = (UNC, APOC)  # slots that are never the default
+LORA = re.compile(r"(^|[-_.])lora([-_.]|$)", re.I)
 HF = "https://huggingface.co"
 PARTS = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 SIDE = re.compile(r"(^|/)(mmproj|mtp-|dflash|eagle|imatrix)", re.I)
@@ -247,7 +251,7 @@ def installed(hw):
             dirs[:] = [d for d in dirs if not d.startswith(".")]
             groups = {}
             for n in files:
-                if not n.endswith(".gguf") or SIDE.search(n):
+                if not n.endswith(".gguf") or SIDE.search(n) or LORA.search(n):
                     continue
                 m = PARTS.search(n)
                 key = n[:m.start()] if m else n[:-5]
@@ -277,6 +281,23 @@ def slots():
     return {k: s.get(k) or None for k in ALL_SLOTS}
 
 
+def slot_loras():
+    """{slot: LoRA path} from slots.json; only kept for slots that hold a model."""
+    raw = read_json(SLOTS_FILE, {}).get("loras") or {}
+    return {k: v for k, v in raw.items() if k in ALL_SLOTS and isinstance(v, str) and v}
+
+
+def save_slots(s, loras=None):
+    out = dict(s)
+    out["loras"] = slot_loras() if loras is None else loras
+    os.makedirs(CFG_DIR, exist_ok=True)
+    write_json(SLOTS_FILE, out)
+
+
+def any_slot(s):
+    return bool(top_slot(s) or any(s.get(k) for k in EXTRA))
+
+
 def top_slot(s=None):
     s = s or slots()
     for k in reversed(SLOTS):
@@ -288,7 +309,7 @@ def top_slot(s=None):
 def write_preset():
     """models.ini for llama.cpp's router: one section per filled slot, tuned for this machine."""
     s, hw, e = slots(), hardware(), env()
-    if not top_slot(s) and not s.get(APOC):
+    if not any_slot(s):
         try:
             os.unlink(PRESET)
         except OSError:
@@ -298,6 +319,7 @@ def write_preset():
     small_gpu = max([g["vram_gb"] for g in hw["gpus"]] or [0]) < 12
     alias = e.get("MONOLITH_ALIAS") or "qwen4"
     top = top_slot(s)
+    loras = slot_loras()
     lines = ["; written by monolith-models from slots.json. Edit the slots in the dashboard Models tab.",
              "version = 1", "", "[*]", "jinja = true",
              *(["ctx-size = %s" % e["MONOLITH_CTX"]] if (e.get("MONOLITH_CTX") or "").isdigit() else
@@ -343,6 +365,8 @@ def write_preset():
             lines += ["spec-type = draft-mtp", "spec-draft-n-max = 2"]
         if e.get("MONOLITH_ENGRAM_CPU") == "1" and hw["gpus"]:  # Qwen4's n-gram table in system RAM, more room on the cards
             lines.append("override-tensor = engram=CPU")
+        if loras.get(k) and os.path.exists(loras[k]):
+            lines.append("lora = %s" % loras[k])
         lines.append("")
     os.makedirs(CFG_DIR, exist_ok=True)
     with open(PRESET + ".tmp", "w", encoding="utf-8") as f:
@@ -381,7 +405,9 @@ def assign(slot, path):
     if slot not in ALL_SLOTS:
         sys.exit("slot must be one of: " + ", ".join(ALL_SLOTS))
     s = slots()
-    was_router = bool(top_slot(s) or s.get(APOC))
+    loras = slot_loras()
+    old = s.get(slot)
+    was_router = any_slot(s)
     if path in ("none", "", "-"):
         s[slot] = None
     else:
@@ -400,12 +426,13 @@ def assign(slot, path):
         if b is not None and b < floor:
             sys.exit("that model is %d-bit. Your rule: nothing below %d-bit runs (%s)" % (b, floor, RULES_FILE))
         s[slot] = path
-    os.makedirs(CFG_DIR, exist_ok=True)
-    write_json(SLOTS_FILE, s)
+    if s.get(slot) != old:  # an add-on is made for one model: a new model in the slot drops it
+        loras.pop(slot, None)
+    save_slots(s, loras)
     write_preset()
     sync_harness()
     # the router re-reads its file on ?reload=1; switching between one model and the router needs a restart
-    now_router = bool(top_slot(s) or s.get(APOC))
+    now_router = any_slot(s)
     if was_router and now_router and router_running():
         try:
             http("/models?reload=1", timeout=10)
@@ -429,7 +456,43 @@ def assign(slot, path):
     return {"slots": s, "brain": how}
 
 
+def set_lora(slot, path):
+    """Put a LoRA add-on on top of a slot's model (or take it off with none). The router reloads that slot."""
+    slot = slot.lower()
+    if slot not in ALL_SLOTS:
+        sys.exit("slot must be one of: " + ", ".join(ALL_SLOTS))
+    s, loras = slots(), slot_loras()
+    if path in ("none", "", "-"):
+        loras.pop(slot, None)
+    else:
+        path = os.path.abspath(os.path.expanduser(path))
+        if not (os.path.isfile(path) and path.endswith(".gguf")):
+            sys.exit("not a .gguf LoRA file: %s" % path)
+        if not s.get(slot):
+            sys.exit("put a model in %s first" % slot.upper())
+        loras[slot] = path
+    save_slots(s, loras)
+    write_preset()
+    sync_harness()
+    how = "restart needed (monolith restart)"
+    if router_running():
+        try:
+            http("/models?reload=1", timeout=10)
+            how = "reloaded"
+        except Exception:
+            how = "restarted" if restart_brain() else how
+    return {"slot": slot, "lora": loras.get(slot), "brain": how}
+
+
 def load(slot, on=True):
+    if on:  # two slots on the same model file would hold it twice: let the other one go first
+        s = slots()
+        for k, v in s.items():
+            if k != slot.lower() and v and s.get(slot.lower()) and os.path.realpath(v) == os.path.realpath(s[slot.lower()]):
+                try:
+                    http("/models/unload", {"model": "monolith-" + k}, timeout=30)
+                except Exception:
+                    pass
     try:
         return http("/models/load" if on else "/models/unload", {"model": "monolith-" + slot.lower()}, timeout=30)
     except Exception as e:
@@ -905,14 +968,16 @@ def state():
     s = slots()
     have = brain_models()
     alias = env().get("MONOLITH_ALIAS") or "qwen4"
-    router = bool(top_slot(s) or s.get(APOC))
+    router = any_slot(s)
+    loras = slot_loras()
     slot_rows = []
     for k in ALL_SLOTS:
         name = "monolith-" + k
         b = have.get(name) or {}
         slot_rows.append({"slot": k, "name": name, "path": s[k], "missing": bool(s[k]) and not os.path.exists(s[k]),
                           "status": b.get("status") or ("unloaded" if s[k] else "empty"), "failed": b.get("failed"),
-                          "memory": b.get("memory"), "default": k == top_slot(s)})
+                          "memory": b.get("memory"), "default": k == top_slot(s),
+                          "lora": loras.get(k) if s[k] else None})
     single = None
     if not router:  # before any slot is set, the one brain model counts as the default
         e = env()
@@ -961,6 +1026,8 @@ def main(a):
         out = remove(a[1])
     elif cmd == "delete" and len(a) == 2:
         out = delete_model(a[1])
+    elif cmd == "lora" and len(a) == 3:
+        out = set_lora(a[1], a[2])
     elif cmd == "preset":
         out = {"preset": write_preset()}
         sync_harness()

@@ -548,9 +548,10 @@ def install(update=False):
     models = st.get("models") or {}
     done, skipped = [], {}
     for i, (alias, s) in enumerate(sorted(slots().items())):
-        plan = plan_for(s["model"])
+        plan = None if s["args"].get("lora") else plan_for(s["model"])
         if not plan:
-            skipped[alias] = "PolyStrata does not run %s" % os.path.basename(s["model"])
+            skipped[alias] = ("PolyStrata cannot add a LoRA: llama.cpp serves %s" % alias) if s["args"].get("lora") else \
+                "PolyStrata does not run %s" % os.path.basename(s["model"])
             models.pop(alias, None)
             continue
         family, args = plan
@@ -712,7 +713,7 @@ def status():
     return {"mode": mode(), "gate": os.path.exists(GATE_FLAG), "installed": os.path.isdir(os.path.join(APP, ".git")),
             "version": st.get("version", ""), "models": st.get("models", {}), "skipped": st.get("skipped", {}),
             "races": st.get("races", {}), "gate_stats": jload(GATE_STATS, {}),
-            "slots": {a: {"model": s["model"], "polystrata": bool(plan_for(s["model"]))} for a, s in slots().items()}}
+            "slots": {a: {"model": s["model"], "polystrata": bool(plan_for(s["model"])) and not s["args"].get("lora")} for a, s in slots().items()}}
 
 
 def main(a):

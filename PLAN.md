@@ -21,13 +21,13 @@ Last update: 2026-12-10, 21:45 Pacific (MONOLITH 4.1)
 | LOW | empty | wait for a real 4.x small model |
 | MEDIUM | empty | candidate: Inkling 2 Mini Q8 (downloading) |
 | **HIGH (default)** | Qwen4-35B-A3B UD-Q8_K_XL, 62 GB | **LOADED** with 64K context (fixed in 3.8: MTP and pinned GPU layers made it fail on the 3050) |
-| ULTRA | empty | best 4.x coding model when one exists; Qwen4 Uncensored Q8 is a candidate |
+| ULTRA | empty | best 4.x coding model when one exists |
+| UNCENSORED | Qwen4-35B-A3B UD-Q8_K_XL + Spellbreaker v2 LoRA (51 MB, ~/models/loras) | added 8.0; replaces the AtomicChat uncensored copy (deleted) |
 | APOCALYPSE | empty | GLM-5.3-Flash Q8 when complete (never the default) |
 
 ## Downloads
 | Model | 8-bit size | Where | State |
 |---|---|---|---|
-| Qwen4-35B-A3B Uncensored (AtomicChat) Q8_0 | 61 GB | ~/models | **done** 2026-12-11; not in a slot, Nick picks |
 | Inkling 2 Mini UD-Q8_K_XL | 23.5 GB | ~/models | **done** 2026-12-11 (with vision file); not in a slot, Nick picks |
 | Gemma 4 31B UD-Q8_K_XL | 36 GB | ~/models | **done** 2026-12-11 (with vision file); not in a slot, Nick picks |
 | GLM-5.3-Flash Q8_0 | 341 GB | SLOW | downloading (hf download from the Terminal tab; 269 GB on disk at 16:07Z incl. stale partial files to clean after) |

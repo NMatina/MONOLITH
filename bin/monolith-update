@@ -129,6 +129,7 @@ deploy() {
     [ -x "$PREFIX/tools/monolith-term-setup" ] && "$PREFIX/tools/monolith-term-setup" >>"$LOG" 2>&1 || true
     # memory for every harness (new in 4.0): copies the key from Open WebUI once, installs the skill, runs the service
     ln -sf "$PREFIX/tools/monolith-memory" /usr/local/bin/monolith-memory
+    ln -sf "$PREFIX/tools/monolith-gpu-check" /usr/local/bin/monolith-gpu-check   # 8.5: V100 plug-in day
     [ -x "$PREFIX/tools/monolith-memory" ] && MONO_USER="$MONO_USER" MONO_HOME="$me_home" "$PREFIX/tools/monolith-memory" setup >>"$LOG" 2>&1 || true
     # MONOLITH Hands (4.5): one browser for every agent, the hands CLI, then Open WebUI's tool (DSH and Hermes get MCP)
     [ -x "$PREFIX/tools/monolith-browser-setup" ] && env PREFIX="$PREFIX" "$PREFIX/tools/monolith-browser-setup" >>"$LOG" 2>&1 || true

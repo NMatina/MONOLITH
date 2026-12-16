@@ -1,5 +1,14 @@
 # Changelog
 
+## 8.5 (2026-12-15)
+
+- ENGINE BOOST: before PolyStrata loads, MONOLITH now waits until llama.cpp has really let go of the card. Unloading answered before the memory was free, so PolyStrata often failed with "no VRAM" on even a short chat.
+- Only a long chat (16 KB or more) teaches the gate a length limit. A short chat that fails means the card was busy: PolyStrata is skipped 5 minutes, nothing is learned.
+- Outside brain: `monolith-strata outside URL MODEL KEYFILE [backup]` adds any OpenAI-style API as `monolith-outside` (in every app's model list while ENGINE BOOST is on). With `backup` it also answers when the local brain cannot. The key stays in its own file (chmod 600). `outside off` removes it.
+- `monolith-bakeoff`: asks every slot (or names you give, or an outside API) the same 12 checkable questions (math, facts, code that is run, formats, Spanish) and ranks them. Local brains are unloaded after.
+- `monolith-gpu-check [--burn MIN]`: V100 plug-in day. Checks the board sees the cards, the driver (V100 needs the proprietary 580 driver; 590+ and the open module ignore Volta), PCIe links, memory errors, and that llama.cpp is built with CUDA 12 for Volta. --burn loads each card and watches heat and throttling.
+- When a bigger card arrives, PolyStrata drops the small-card limits MONOLITH set for the 3050 (memory reserve, MTP off) by itself.
+
 ## 8.4 (2026-12-15)
 
 - ENGINE BOOST: when PolyStrata runs out of card memory and says so inside a normal reply (a long chat on a small card), the gate now catches it and llama.cpp answers instead. You see the answer, never the error.

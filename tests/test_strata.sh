@@ -26,7 +26,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         self.rec("GET " + self.path)
-        if self.path.startswith("/models"): return self.j({"data": [{"id": "monolith-high", "status": {"value": "loaded"}}]})
+        if self.path.startswith(("/models", "/v1/models")): return self.j({"data": [{"id": "monolith-high", "status": {"value": "loaded"}}]})
         return self.j({"engine": name, "path": self.path})
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0); body = json.loads(self.rfile.read(n) or b"{}")
@@ -133,8 +133,11 @@ s.nvidia = lambda: "Tesla V100S-PCIE-32GB, 595.112.07, 32768 MiB\nTesla V100S-PC
 c = s.fit_card(p + "2")
 d = json.load(open(p))
 print(a == {"reserve": 1800, "mtp": False}, b, c, d["args"], d["mtp"])
+e = s.fit_card(p); f = json.load(open(p))
+open(T + "/fit-big", "w").write("%s %s %s" % (e == {"reserve": None, "mtp": True}, f["args"], "mtp" in f))
 PY
 )
+ok "when the V100s arrive, the small-card limits come off again (MTP back)" '[ "$(cat "$T/fit-big")" = "True ['"'"'--foo'"'"'] False" ]'
 ok "a small card keeps room for long prompts (once, big cards untouched)" '[ "$FIT" = "True None None ['"'"'--foo'"'"', '"'"'--vram-reserve-mib'"'"', '"'"'1800'"'"'] False" ]'
 ok "the add-on manager has the switch" 'python3 -m py_compile tools/monolith-addons && grep -q "strata on|off|auto" tools/monolith-addons'
 ok "the dashboard has the panel" 'grep -q "ENGINE BOOST" dashboard/monolith-dashboard.py && python3 -m py_compile dashboard/monolith-dashboard.py'
@@ -152,6 +155,21 @@ kill $FS; wait $FS 2>/dev/null
 python3 "$T/fake.py" strata $PS 0.005 "391 the boat went out" "$T/strata.log" & FS=$!; sleep 0.5
 ok "long chats then go straight to llama.cpp" '[ "$(askl true "$LONG")" = llama ]'
 ok "short chats keep the faster engine" '[ "$(askl true hi)" = strata ] && grep -q "\[DONE\]" "$T/body"'
+kill $FS; wait $FS 2>/dev/null
+python3 "$T/fake.py" strata $PS 0.005 "VRAMERR" "$T/strata.log" & FS=$!; sleep 0.5
+ok "a short chat that hits a busy card falls back without teaching a limit" '[ "$(askl true hi)" = llama ] && python3 -c "import json;c=json.load(open(\"$MONO_DATA/state/strata-caps.json\"));assert c[\"monolith-high\"]>20000"'
+# 8.5: the outside brain
+PO=$(free_port); python3 "$T/fake.py" outside $PO 0.005 "outside answer" "$T/outside.log" & FO=$!; sleep 0.5
+echo "sk-test" > "$T/key"
+ok "an outside brain is set from the command line (key kept in its own file)" 'python3 tools/monolith-strata outside "http://127.0.0.1:$PO/v1" big-model "$T/key" | grep -q big-model && [ "$(stat -c %a "$T/key")" = 600 ] && ! grep -q sk-test "$T/.config/monolith/outside.json"'
+ok "monolith-outside goes to the outside brain under its own model name" '[ "$(ask monolith-outside)" = outside ] && grep -q "POST /v1/chat/completions big-model" "$T/outside.log"'
+ok "the model list shows monolith-outside" 'curl -s "http://127.0.0.1:$PG/v1/models" | grep -q monolith-outside'
+kill $FL; wait $FL 2>/dev/null
+ok "without backup, a dead local brain is an error, not the outside" '[ "$(ask monolith-low)" != outside ]'
+python3 tools/monolith-strata outside "http://127.0.0.1:$PO/v1" big-model "$T/key" backup >/dev/null
+ok "with backup, the outside brain answers when the local one cannot" '[ "$(ask monolith-low)" = outside ] && grep -q outside "$T/body"'
+ok "outside off removes it" 'python3 tools/monolith-strata outside off >/dev/null && ! curl -s "http://127.0.0.1:$PG/v1/models" | grep -q monolith-outside'
+kill $FO 2>/dev/null
 kill $FG $FL $FS 2>/dev/null; wait 2>/dev/null
 rm -rf "$T"
 echo "strata: $pass passed, $fail failed"; [ $fail -eq 0 ]

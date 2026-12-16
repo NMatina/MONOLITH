@@ -1,0 +1,154 @@
+#!/usr/bin/python3 -I
+"""monolith-bakeoff (8.5): ask several brains the same questions, check the answers, compare.
+
+  monolith-bakeoff                         every filled MONOLITH slot (local brain, through the gate)
+  monolith-bakeoff monolith-high monolith-uncensored
+  monolith-bakeoff --api https://api.example.com/v1 KEY_ENV model-a model-b   models on an outside API (key from env)
+  monolith-bakeoff --quick ...             6 questions instead of all
+
+Every question has a checkable answer (math, facts, code that is run, exact formats), so the score is not an opinion.
+Results: a table on screen and ~/monolith/state/bakeoff/<time>.json. Local brains are unloaded at the end.
+"""
+import json, os, re, subprocess, sys, tempfile, time, urllib.request
+
+HOME = os.path.expanduser("~")
+DATA = os.environ.get("MONO_DATA") or os.path.join(HOME, "monolith")
+CFG = os.environ.get("MONOLITH_CONFIG_DIR") or os.path.join(HOME, ".config", "monolith")
+
+
+def port():
+    try:
+        for ln in open(os.path.join(CFG, "monolith.env")):
+            if ln.startswith("MONOLITH_PORT="):
+                return int(ln.split("=", 1)[1].strip().strip('"'))
+    except (OSError, ValueError):
+        pass
+    return 18080
+
+
+def code_ok(src, tests):
+    m = re.search(r"```(?:python)?\n(.*?)```", src, re.S)
+    code = (m.group(1) if m else src) + "\n" + tests
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
+        f.write(code)
+    try:
+        r = subprocess.run([sys.executable, "-I", f.name], capture_output=True, timeout=20)
+        return r.returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+    finally:
+        os.unlink(f.name)
+
+
+def has(*words):
+    return lambda a: all(w.lower() in a.lower() for w in words)
+
+
+def num(n):
+    return lambda a: str(n) in re.sub(r"[,\s]", "", a.split("</think>")[-1])
+
+
+def jsonok(keys):
+    def f(a):
+        m = re.search(r"\{.*\}", a.split("</think>")[-1], re.S)
+        try:
+            d = json.loads(m.group(0))
+            return all(k in d for k in keys)
+        except (AttributeError, ValueError):
+            return False
+    return f
+
+
+QUESTIONS = [  # (area, question, check)
+    ("math", "A charter boat holds 6 anglers at $185 each plus a $120 fuel charge. What is the total for a full boat? Answer with the number only.", num(1230)),
+    ("math", "What is 17% of 2,400? Number only.", num(408)),
+    ("logic", "Ana is older than Ben. Ben is older than Cruz. Who is the youngest? One word.", has("cruz")),
+    ("facts", "What is the chemical symbol for gold? Just the symbol.", lambda a: re.search(r"\bAu\b", a.split("</think>")[-1]) is not None),
+    ("code", "Write a Python function is_prime(n) that returns True if n is a prime number. Only the code in one ```python block.",
+     lambda a: code_ok(a, "assert is_prime(2) and is_prime(97) and not is_prime(1) and not is_prime(91)")),
+    ("format", 'Return only JSON with the keys "name" and "port" for a web server called monolith on port 8080.', jsonok(["name", "port"])),
+    ("code", "Write a Python function slug(s) that lowercases a title and replaces each run of spaces or punctuation with a single dash, no dash at the ends. Only code in one ```python block.",
+     lambda a: code_ok(a, "assert slug('Hello, World!') == 'hello-world' and slug('  Sea  Sniper 24 ') == 'sea-sniper-24'")),
+    ("spanish", "Translate to Spanish: 'The boat leaves at six in the morning.' Only the translation.", has("barco", "seis", "mañana")),
+    ("math", "If a model reads 245 tokens per second, how many whole seconds does it take to read 9,800 tokens? Number only.", num(40)),
+    ("reasoning", "I have 3 apples, eat one, then buy two dozen. How many apples do I have? Number only.", num(26)),
+    ("code", "Write a Python function dedupe(xs) that removes duplicates from a list but keeps the first-seen order. Only code in one ```python block.",
+     lambda a: code_ok(a, "assert dedupe([3,1,3,2,1]) == [3,1,2] and dedupe([]) == []")),
+    ("format", "List exactly three Mexican Pacific fish species, one per line, nothing else.",
+     lambda a: len([l for l in a.split("</think>")[-1].strip().splitlines() if l.strip()]) == 3),
+]
+
+
+def ask(base, key, model, q, timeout=900):
+    body = json.dumps({"model": model, "messages": [{"role": "user", "content": q}], "max_tokens": 1500,
+                       "temperature": 0}).encode()
+    req = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=body, method="POST",
+                                 headers={"Content-Type": "application/json", **({"Authorization": "Bearer " + key} if key else {})})
+    t0 = time.time()
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        d = json.load(r)
+    msg = d["choices"][0]["message"]
+    toks = (d.get("usage") or {}).get("completion_tokens") or 0
+    return (msg.get("content") or ""), time.time() - t0, toks
+
+
+def local_models():
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d/v1/models" % port(), timeout=10) as r:
+            return [m["id"] for m in json.load(r)["data"] if m["id"].startswith("monolith-") and "apocalypse" not in m["id"]]
+    except (OSError, ValueError, KeyError):
+        return []
+
+
+def unload(models):
+    for m in models:
+        for p in (port(), 18081):
+            try:
+                urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d/models/unload" % p, method="POST",
+                                       data=json.dumps({"model": m}).encode(), headers={"Content-Type": "application/json"}), timeout=60)
+                break
+            except OSError:
+                continue
+
+
+def main(a):
+    quick = "--quick" in a
+    a = [x for x in a if x != "--quick"]
+    base, key, local = "http://127.0.0.1:%d/v1" % port(), "", True
+    if a[:1] == ["--api"]:
+        base, key, a, local = a[1], os.environ.get(a[2], ""), a[3:], False
+    models = a or local_models()
+    if not models:
+        sys.exit("no models to test")
+    qs = QUESTIONS[:6] if quick else QUESTIONS
+    out = {"at": time.strftime("%Y-%m-%d %H:%M"), "base": base, "models": {}}
+    try:
+        for m in models:
+            res, secs, toks = [], 0.0, 0
+            print("== %s" % m, flush=True)
+            for area, q, check in qs:
+                try:
+                    ans, s, t = ask(base, key, m, q)
+                    good = bool(check(ans))
+                except Exception as e:  # one failed question does not stop the run
+                    ans, s, t, good = "ERROR %s" % e, 0.0, 0, False
+                secs += s; toks += t
+                res.append({"area": area, "ok": good, "secs": round(s, 1), "answer": ans[-400:]})
+                print("  %s %-9s %5.1fs" % ("ok " if good else "XX ", area, s), flush=True)
+            out["models"][m] = {"score": sum(r["ok"] for r in res), "of": len(res), "secs": round(secs, 1),
+                                "tok_s": round(toks / secs, 1) if secs else None, "results": res}
+    finally:
+        if local:
+            unload(models)  # leave no brain in memory
+    d = os.path.join(DATA, "state", "bakeoff")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, time.strftime("%Y%m%d-%H%M") + ".json")
+    json.dump(out, open(path, "w"), indent=1)
+    print("\n%-34s %6s %8s %7s" % ("model", "score", "time", "tok/s"))
+    for m, r in sorted(out["models"].items(), key=lambda x: (-x[1]["score"], x[1]["secs"])):
+        print("%-34s %3d/%-2d %7.0fs %7s" % (m, r["score"], r["of"], r["secs"], r["tok_s"]))
+    print("details: " + path)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

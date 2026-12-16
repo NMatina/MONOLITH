@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# monolith-gpu-check (8.5): plug-in day for the Tesla V100S cards. Read-only checks, then plain next steps.
+#   monolith-gpu-check            check driver, cards, slots, links, memory health, engines
+#   monolith-gpu-check --burn N   also load every card for N minutes (llama-bench) and watch heat and throttling
+# Nothing is installed or changed. Exit 0 = ready, 1 = something to fix (listed at the end).
+set -u
+BURN=0; [ "${1:-}" = --burn ] && BURN="${2:-10}"
+CFG="${MONOLITH_CONFIG_DIR:-$HOME/.config/monolith}/monolith.env"
+ENGINE=""; [ -f "$CFG" ] && ENGINE=$(sed -n 's/^MONOLITH_ENGINE=//p' "$CFG" | tr -d '"' | tail -1)
+FIX=(); ok() { echo "  [ok] $*"; }; bad() { echo "  [!!] $*"; FIX+=("$*"); }; note() { echo "  [..] $*"; }
+
+echo "=== 1. Cards on the board (PCI, before any driver) ==="
+mapfile -t PCI < <(lspci -Dnn 2>/dev/null | grep -i 'nvidia' | grep -iE '3d controller|vga')
+VOLTA=0
+for l in "${PCI[@]}"; do
+    echo "  $l"
+    echo "$l" | grep -qiE 'V100|GV100|\[10de:1d[bf][0-9a-f]\]' && VOLTA=$((VOLTA+1))
+done
+[ ${#PCI[@]} -eq 0 ] && bad "no NVIDIA card on the PCI bus (seated? power cables in? 4G decoding/Above 4G on in BIOS?)"
+if [ $VOLTA -gt 0 ]; then ok "$VOLTA Volta card(s) (V100/V100S) seen by the board"; else note "no V100 seen yet"; fi
+
+echo "=== 2. Driver ==="
+DRV=$(sed -n 's/.*Kernel Module for [^ ]* *\([0-9.]*\).*/\1/p; s/.*Kernel Module *\([0-9.]*\).*/\1/p' /proc/driver/nvidia/version 2>/dev/null | head -1)
+OPEN=0; grep -q "Open Kernel Module" /proc/driver/nvidia/version 2>/dev/null && OPEN=1
+if [ -z "$DRV" ]; then
+    bad "no NVIDIA driver loaded"
+else
+    echo "  driver $DRV ($([ $OPEN = 1 ] && echo open kernel module || echo proprietary kernel module))"
+    MAJ=${DRV%%.*}
+    if [ $VOLTA -gt 0 ] && { [ "$MAJ" -ge 590 ] || [ $OPEN = 1 ]; }; then
+        bad "the V100s need the NVIDIA 580 driver, proprietary (not -open): 590+ ignores Volta and the open module never ran it. Fix: sudo apt install nvidia-driver-580 (or the 580 .run file), reboot"
+    else
+        ok "driver can run every card here"
+    fi
+fi
+
+echo "=== 3. Cards the driver sees ==="
+if command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; then
+    nvidia-smi --query-gpu=index,name,memory.total,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max,temperature.gpu,power.limit,ecc.mode.current --format=csv,noheader |
+    while IFS=, read -r i n m gc gm wc wm t p e; do
+        echo "  GPU$i:$n |$m | PCIe gen$gc/$gm x$wc/$wm |$t C |$p |ECC$e"
+        case "$n" in *V100*) [ "${wc// /}" -lt 8 ] 2>/dev/null && echo "  [..] GPU$i runs at x${wc// /}: fine for answers, model loading is slower (chipset slot)";; esac
+    done
+    SEEN=$(nvidia-smi -L | grep -c V100)
+    [ $VOLTA -gt 0 ] && [ "$SEEN" -lt $VOLTA ] && bad "the board has $VOLTA V100 but the driver shows $SEEN (see step 2)"
+    [ "$SEEN" -gt 0 ] && ok "$SEEN V100 working with the driver"
+    # memory health: uncorrectable ECC errors or pending/failed row remaps mean a bad card (send it back in the return window)
+    while IFS=, read -r i n v a r; do
+        case "$n" in *V100*) ;; *) continue;; esac
+        if [ "${v// /}" != 0 ] && [ "${v// /}" != "[N/A]" ] || { [ "${a// /}" != 0 ] && [ "${a// /}" != "[N/A]" ]; } || [ "${r// /}" = Yes ]; then
+            bad "GPU$i memory errors (now $v, lifetime $a, pending retire $r): burn-test it and keep the return window open"
+        else
+            ok "GPU$i memory clean (no uncorrected ECC errors)"
+        fi
+    done < <(nvidia-smi --query-gpu=index,name,ecc.errors.uncorrected.volatile.total,ecc.errors.uncorrected.aggregate.total,retired_pages.pending --format=csv,noheader 2>/dev/null)
+    nvidia-smi --query-gpu=index,persistence_mode --format=csv,noheader | grep -q Disabled && note "persistence mode off: cards wake slower (sudo nvidia-smi -pm 1)"
+else
+    bad "nvidia-smi does not run (driver not loaded)"
+fi
+
+echo "=== 4. Engines built for Volta ==="
+if [ -n "$ENGINE" ] && [ -x "$ENGINE" ]; then
+    CUDART=$(ldd "$ENGINE" 2>/dev/null | grep -o 'libcudart\.so\.[0-9]*' | head -1)
+    [ -z "$CUDART" ] && CUDART=$(find "$(dirname "$ENGINE")" -maxdepth 1 -name 'libggml-cuda*' 2>/dev/null | head -1 | xargs -r ldd 2>/dev/null | grep -o 'libcudart\.so\.[0-9]*' | head -1)
+    echo "  llama.cpp: $ENGINE (${CUDART:-CUDA runtime not found})"
+    case "$CUDART" in *.so.1[3-9]) bad "llama.cpp is built with CUDA ${CUDART##*.}, which has no Volta code: rebuild it with CUDA 12.x (12.8/12.9) and -DCMAKE_CUDA_ARCHITECTURES=\"70;86\"";; esac
+    DEV=$("$ENGINE" --list-devices 2>&1 | grep -iE 'V100|CUDA[0-9]' | head -4)
+    [ -n "$DEV" ] && while IFS= read -r d; do echo "  $d"; done <<<"$DEV"
+    echo "$DEV" | grep -q V100 && ok "llama.cpp sees the V100s"
+else
+    note "llama.cpp engine not found in $CFG"
+fi
+STRATA="${MONO_DATA:-$HOME/monolith}/apps/PolyStrata"
+[ -d "$STRATA" ] && note "PolyStrata: its small-card limits come off by themselves at the next start (8.5); run a new race after (dashboard ENGINE BOOST)"
+
+if [ "$BURN" -gt 0 ] 2>/dev/null && nvidia-smi -L 2>/dev/null | grep -q V100; then
+    echo "=== 5. Load test, $BURN minutes per card ==="
+    BENCH="$(dirname "${ENGINE:-/x}")/llama-bench"
+    MODEL=$(sed -n 's/^model = //p' "${MONOLITH_CONFIG_DIR:-$HOME/.config/monolith}/models.ini" 2>/dev/null | head -1)
+    if [ ! -x "$BENCH" ] || [ -z "$MODEL" ]; then
+        note "no llama-bench or model to load the cards with; skipped"
+    else
+        nvidia-smi --query-gpu=index,name --format=csv,noheader | grep V100 | cut -d, -f1 | while read -r g; do
+            end=$(( $(date +%s) + BURN*60 )); peak=0; thr=""
+            ( while [ "$(date +%s)" -lt $end ]; do CUDA_VISIBLE_DEVICES=$g "$BENCH" -m "$MODEL" -ngl 99 -p 2048 -n 256 -r 1 >/dev/null 2>&1 || break; done ) &
+            bp=$!
+            while kill -0 $bp 2>/dev/null; do
+                read -r t r <<<"$(nvidia-smi -i "$g" --query-gpu=temperature.gpu,clocks_event_reasons.hw_thermal_slowdown --format=csv,noheader,nounits | tr -d ',')"
+                [ "${t:-0}" -gt "$peak" ] && peak=$t
+                [ "$r" = Active ] && thr=yes
+                sleep 5
+            done
+            if [ -n "$thr" ] || [ "$peak" -ge 88 ]; then
+                echo "  [!!] GPU$g peaked at ${peak} C$([ -n "$thr" ] && echo ' and throttled'): these cards have no fans of their own, they need strong air through them"
+            else
+                echo "  [ok] GPU$g held up for $BURN min, peak ${peak} C"
+            fi
+        done
+    fi
+fi
+
+echo
+if [ ${#FIX[@]} -eq 0 ]; then echo "READY: the cards are good to use."; exit 0; fi
+echo "TO FIX (${#FIX[@]}):"; for f in "${FIX[@]}"; do echo "  - $f"; done; exit 1

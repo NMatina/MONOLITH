@@ -10,6 +10,8 @@
   monolith-strata free-strata        unload every PolyStrata model (run before llama.cpp needs the card)
   monolith-strata race [SLOT]        measure both engines on the same prompt; Auto follows the result
   monolith-strata auto-race          race only what needs it (new hardware, engine or model), only when the brain is idle
+  monolith-strata outside URL MODEL KEYFILE [backup]   an outside brain (any OpenAI-style API) as monolith-outside;
+                                     with "backup" it also answers when the local brain cannot. "outside off" removes it
 
 Modes (set from the dashboard, kept in ~/.config/monolith/strata.json):
   off   no gate at all: llama.cpp serves the brain port exactly as before
@@ -30,7 +32,8 @@ MODE_FILE = os.path.join(CFG_DIR, "strata.json")
 GATE_FLAG = os.path.join(CFG_DIR, "gate-on")
 STATE = os.path.join(DATA, "state", "strata.json")
 GATE_STATS = os.path.join(DATA, "state", "strata-gate.json")
-CAPS_FILE = os.path.join(DATA, "state", "strata-caps.json")  # 8.4: per slot, the longest request PolyStrata fits here
+CAPS_FILE = os.path.join(DATA, "state", "strata-caps.json")
+OUTSIDE_FILE = os.path.join(CFG_DIR, "outside.json")  # 8.5: {"url", "model", "key_file", "backup"}; the key stays in its own file  # 8.4: per slot, the longest request PolyStrata fits here
 LOGS = os.path.join(DATA, "logs")
 SELF = os.path.realpath(__file__)
 
@@ -212,6 +215,9 @@ def has_images(req):
 VRAM_ERR = re.compile(r"not enough VRAM|no VRAM|out of (device )?memory|CUDA error|failed to allocate|cudaMalloc", re.I)
 
 
+CAP_MIN = 16384  # only a chat at least this long (bytes) teaches a length limit; shorter failures are the card being busy
+
+
 def load_caps():
     c = jload(CAPS_FILE, {})
     return {k: int(v) for k, v in c.items() if isinstance(v, (int, float))} if isinstance(c, dict) else {}
@@ -338,16 +344,77 @@ def free_strata():
             pass
 
 
+def outside():
+    o = jload(OUTSIDE_FILE, None)
+    if not isinstance(o, dict) or not o.get("url") or not o.get("model"):
+        return None
+    try:
+        o["key"] = open(os.path.expanduser(o.get("key_file", ""))).read().strip() if o.get("key_file") else ""
+    except OSError:
+        o["key"] = ""
+    return o
+
+
+def set_outside(a):
+    if a[:1] == ["off"]:
+        try:
+            os.unlink(OUTSIDE_FILE)
+        except OSError:
+            pass
+        return {"outside": None}
+    url, model, keyf = a[0], a[1], os.path.abspath(os.path.expanduser(a[2]))
+    if not url.startswith("https://") and not url.startswith("http://127.0.0.1"):
+        sys.exit("the outside brain needs an https:// address")
+    if not os.path.isfile(keyf):
+        sys.exit("key file not found: %s (put the API key alone in a file, chmod 600)" % keyf)
+    os.chmod(keyf, 0o600)
+    jsave(OUTSIDE_FILE, {"url": url.rstrip("/"), "model": model, "key_file": keyf, "backup": "backup" in a[3:]})
+    return {"outside": {"url": url, "model": model, "backup": "backup" in a[3:]}}
+
+
+def card_used():
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10).stdout
+        return sum(int(x) for x in out.split() if x.strip().isdigit())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def wait_card_settled(limit=40):
+    """8.5: an unload returns before the card's memory is really free. Wait until it stops dropping."""
+    prev, steady, t0 = None, 0, time.time()
+    while time.time() - t0 < limit:
+        used = card_used()
+        if used is None:
+            return
+        steady = steady + 1 if prev is not None and used >= prev - 64 else 0
+        if steady >= 3:
+            return
+        prev = used
+        time.sleep(1)
+
+
 def free_llama(keep=None):
     _, engine = ports()
+    freed = False
     try:
         _, models = http_json("GET", engine, "/models", timeout=10)
         for m in models.get("data", []):
             st = m.get("status") or {}
             if (st.get("value") if isinstance(st, dict) else st) in ("loaded", "loading"):
                 http_json("POST", engine, "/models/unload", {"model": m["id"]}, timeout=60)
-    except (OSError, ValueError):
+                freed = True
+        for _ in range(60):  # until llama.cpp says nothing is loaded any more
+            _, models = http_json("GET", engine, "/models", timeout=10)
+            if not any(((m.get("status") or {}).get("value") if isinstance(m.get("status"), dict) else m.get("status"))
+                       in ("loaded", "loading", "unloading") for m in models.get("data", [])):
+                break
+            time.sleep(1)
+    except (OSError, ValueError, AttributeError):
         pass
+    if freed:
+        wait_card_settled()
     for alias, m in (state().get("models") or {}).items():
         if alias != keep and m.get("ready") and m.get("port"):
             try:
@@ -461,6 +528,46 @@ def gate():
             self.end_headers()
             self.wfile.write(data)
 
+        def _outside(self, req, path, why):
+            """8.5: send one chat to the outside brain (the model name is swapped for the API's)."""
+            o = outside()
+            if not o:
+                return self._fail(404, "no outside brain set (monolith-strata outside URL MODEL KEYFILE)")
+            from urllib.parse import urlsplit
+            u = urlsplit(o["url"])
+            body = json.dumps(dict(req, model=o["model"])).encode()
+            sub = path[3:] if path.startswith("/v1/") and u.path.rstrip("/").endswith("/v1") else path
+            try:
+                C = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+                c = C(u.hostname, u.port, timeout=3600)
+                h = {"Content-Type": "application/json", "Content-Length": str(len(body))}
+                if o["key"]:
+                    h["Authorization"] = "Bearer " + o["key"]
+                c.request("POST", u.path.rstrip("/") + sub, body=body, headers=h)
+                r = c.getresponse()
+            except OSError as e:
+                return self._fail(502, "the outside brain is not answering: %s" % e)
+            note("outside", req.get("model"), why)
+            return self._relay(c, r, "outside")
+
+        def _models(self, c, r):
+            """/v1/models: add monolith-outside when one is set."""
+            data = r.read()
+            c.close()
+            o = outside()
+            try:
+                d = json.loads(data)
+                if o and isinstance(d.get("data"), list) and not any(m.get("id") == "monolith-outside" for m in d["data"]):
+                    d["data"].append({"id": "monolith-outside", "object": "model", "owned_by": "outside: " + o["model"]})
+                    data = json.dumps(d).encode()
+            except (ValueError, AttributeError):
+                pass
+            self.send_response(r.status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
         def _handle(self):
             body = self._body()
             path = self.path.split("?")[0]
@@ -470,6 +577,8 @@ def gate():
                 except ValueError:
                     req = {}
                 alias = req.get("model") if isinstance(req, dict) else None
+                if alias == "monolith-outside":
+                    return self._outside(req, path, "picked by name")
                 engine, why = pick(alias, req if isinstance(req, dict) else {}, self.headers.get("X-Monolith-Engine"),
                                    len(body))
                 if engine == "strata":
@@ -496,9 +605,9 @@ def gate():
                             c.close()
                     finally:
                         owner.leave()
-                    if vram:
+                    if vram and len(body) >= CAP_MIN:
                         learn_cap(alias, len(body))  # long chats go to llama.cpp from now on; short ones stay fast
-                    else:
+                    else:  # a short chat that does not fit means the card was busy (or PolyStrata is broken): skip it a while
                         DOWN[alias] = time.time() + 300
                     why = "PolyStrata failed (%s), so llama.cpp answered" % err
                     note("llama", alias, why, fell_back=True)
@@ -509,7 +618,18 @@ def gate():
                     try:
                         c, r = self._send(eport, body)
                     except OSError as e:
-                        return self._fail(502, "the brain (llama.cpp) is not answering: %s" % e)
+                        c = r = None
+                        err = str(e)
+                    if r is not None and r.status < 500:
+                        return self._relay(c, r, "llama")
+                    o = outside()
+                    if o and o.get("backup") and isinstance(req, dict):  # 8.5: the local brain cannot answer
+                        if c:
+                            c.close()
+                        return self._outside(req, path, "the local brain failed (%s), so the outside brain answered" %
+                                             (err if r is None else "HTTP %s" % r.status))
+                    if r is None:
+                        return self._fail(502, "the brain (llama.cpp) is not answering: %s" % err)
                     return self._relay(c, r, "llama")
                 finally:
                     owner.leave()
@@ -517,6 +637,8 @@ def gate():
                 c, r = self._send(eport, body)
             except OSError as e:
                 return self._fail(502, "the brain (llama.cpp) is not answering: %s" % e)
+            if self.command == "GET" and path in ("/v1/models", "/models") and r.status == 200:
+                return self._models(c, r)
             self._relay(c, r)
 
         do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD = _handle
@@ -552,6 +674,18 @@ def fit_card(cfg_path):
     if card < 8192 and "mtp" not in cfg:  # the draft layer takes ~1 GB: a 6 GB card needs it for the prompt instead
         cfg["mtp"] = False
         changed["mtp"] = False
+    if card >= 12288 and not os.environ.get("MONOLITH_STRATA_RESERVE"):
+        # 8.5: a bigger card arrived (the V100s): undo what MONOLITH set for the small one, so MTP and memory come back
+        a2 = list(cfg.get("args") or [])
+        if "--vram-reserve-mib" in a2:
+            i = a2.index("--vram-reserve-mib")
+            if i + 1 < len(a2) and a2[i + 1] in ("1800", "1200"):
+                del a2[i:i + 2]
+                cfg["args"] = a2
+                changed["reserve"] = None
+                if cfg.get("mtp") is False:  # set together with that reserve on the small card
+                    del cfg["mtp"]
+                    changed["mtp"] = True
     if changed:
         jsave(cfg_path, cfg)
     return changed or None
@@ -794,6 +928,8 @@ def main(a):
         free_strata()
     elif a[0] == "race":
         print(json.dumps(race(a[1] if len(a) > 1 else None), indent=1))
+    elif a[0] == "outside" and (a[1:2] == ["off"] or len(a) >= 4):
+        print(json.dumps(set_outside(a[1:]), indent=1))
     elif a[0] == "auto-race":
         print(json.dumps(auto_race(), indent=1))
     else:

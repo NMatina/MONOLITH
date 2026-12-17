@@ -1,5 +1,12 @@
 # Changelog
 
+## 8.6 (2026-12-17)
+
+- New model types before llama.cpp has them: put a patch in `~/engines/patches/` and `monolith-engine build` applies it on every build, the nightly update too. If a newer llama.cpp no longer takes the patch, that update stops and the working engine stays (so the model keeps running). `monolith-engine status` lists the patches in the running build.
+- `monolith-engine build --archs "70;86"`: build for cards that are not in yet (the V100s), so plug-in day needs no rebuild. The nightly update keeps whatever the running build covers.
+- First patch: Matilda Quokka 1 (Maincode's 40B, `quokka` architecture), rebased onto the current llama.cpp.
+- `monolith-gpu-check`: finds the engine when its path uses $HOME, reads which cards llama.cpp was built for and gives the exact rebuild command, and warns about a 590+ or open driver before the V100s arrive.
+
 ## 8.5 (2026-12-15)
 
 - ENGINE BOOST: before PolyStrata loads, MONOLITH now waits until llama.cpp has really let go of the card. Unloading answered before the memory was free, so PolyStrata often failed with "no VRAM" on even a short chat.

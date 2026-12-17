@@ -130,6 +130,13 @@ deploy() {
     # memory for every harness (new in 4.0): copies the key from Open WebUI once, installs the skill, runs the service
     ln -sf "$PREFIX/tools/monolith-memory" /usr/local/bin/monolith-memory
     ln -sf "$PREFIX/tools/monolith-gpu-check" /usr/local/bin/monolith-gpu-check   # 8.5: V100 plug-in day
+    # 8.6: llama.cpp patches for model types it does not have yet (applied by monolith-engine build)
+    if [ -d "$SRC/engine-patches" ]; then
+        runuser -u "$MONO_USER" -- mkdir -p "$me_home/engines/patches"
+        for p in "$SRC"/engine-patches/*.patch; do
+            [ -f "$p" ] && runuser -u "$MONO_USER" -- cp -n "$p" "$me_home/engines/patches/" 2>/dev/null || true
+        done
+    fi
     [ -x "$PREFIX/tools/monolith-memory" ] && MONO_USER="$MONO_USER" MONO_HOME="$me_home" "$PREFIX/tools/monolith-memory" setup >>"$LOG" 2>&1 || true
     # MONOLITH Hands (4.5): one browser for every agent, the hands CLI, then Open WebUI's tool (DSH and Hermes get MCP)
     [ -x "$PREFIX/tools/monolith-browser-setup" ] && env PREFIX="$PREFIX" "$PREFIX/tools/monolith-browser-setup" >>"$LOG" 2>&1 || true

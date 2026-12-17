@@ -5,9 +5,13 @@
 #   monolith-engine build --tag bNNNN   a specific llama.cpp release instead of the newest
 #   monolith-engine update        build the newest llama.cpp release only if it is newer than the one running (nightly)
 #   monolith-engine rollback      go back to the build before the last one
+#   monolith-engine build --archs "70;86"   build for these compute versions too (ready for cards not in yet)
+# Patches in ~/engines/patches/*.patch (new model types not in llama.cpp yet) are applied on every build.
+# If one no longer applies to a newer release, that build stops and the working engine is kept.
 # Volta (V100, compute 7.0) needs a CUDA 12 toolkit: CUDA 13 no longer builds for it.
 set -euo pipefail
 SRC="$HOME/engines/llama.cpp"
+PATCHES="$HOME/engines/patches"
 MARK="$SRC/build/.monolith-archs"
 
 gpus() { nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | tr -d '. ' | sort -u | paste -sd';'; }
@@ -27,14 +31,24 @@ case "${1:-status}" in
 status)
     echo "cards in the machine: compute $(gpus || echo none)"
     echo "engine built for:     compute $(built)"
-    if [ "$(gpus)" = "$(built)" ]; then echo "OK: the engine matches the cards"
+    [ -s "$SRC/build/.monolith-patches" ] && echo "patches:              $(cat "$SRC/build/.monolith-patches")"
+    missing=$(comm -23 <(gpus | tr ';' '\n' | sort) <(built | tr ';' '\n' | sort) | paste -sd';')
+    if [ "$(built)" != unknown ] && [ -z "$missing" ]; then echo "OK: the engine covers the cards"
     elif [ "$(built)" = unknown ]; then echo "built before MONOLITH 3.5, so unknown. After adding a card: monolith engine build"
     else echo "REBUILD NEEDED: monolith engine build"; fi
     ;;
 build)
-    TAG=""
-    [ "${2:-}" = --tag ] && TAG="${3:-}"
+    TAG=""; WANT=""
+    shift
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --tag) TAG="${2:-}"; shift 2 ;;
+            --archs) WANT="${2:-}"; shift 2 ;;
+            *) echo "unknown option $1"; exit 1 ;;
+        esac
+    done
     ARCHS=$(gpus)
+    [ -n "$WANT" ] && ARCHS=$(printf '%s;%s' "$ARCHS" "$WANT" | tr ';' '\n' | grep -E '^[0-9]+$' | sort -un | paste -sd';')
     [ -n "$ARCHS" ] || { echo "no NVIDIA card answers (nvidia-smi). Fix the driver first."; exit 1; }
     want70=0; case ";$ARCHS;" in *";70;"*) want70=1;; esac
     NVCC=$(pick_nvcc $want70)
@@ -50,17 +64,29 @@ build)
     [ -n "$TAG" ] || TAG=$(git ls-remote --tags --refs https://github.com/ggml-org/llama.cpp.git 'b*' | sed 's#.*refs/tags/##' | grep -E '^b[0-9]+$' | sort -V | tail -1)
     mkdir -p "$HOME/engines"
     if [ -d "$SRC/.git" ]; then
-        git -C "$SRC" fetch -q --depth 1 origin tag "$TAG" && git -C "$SRC" checkout -q "$TAG"
+        git -C "$SRC" fetch -q --depth 1 origin tag "$TAG" && git -C "$SRC" checkout -q -f "$TAG"
+        git -C "$SRC" clean -fdq -e '/build*'      # files a patch added last time (the builds stay)
     else
         git clone -q --depth 1 --branch "$TAG" https://github.com/ggml-org/llama.cpp.git "$SRC"
     fi
     cd "$SRC"
+    APPLIED=""
+    for p in "$PATCHES"/*.patch; do
+        [ -f "$p" ] || continue
+        if git apply "$p" 2>/dev/null || git apply -3 "$p" >/dev/null 2>&1; then
+            APPLIED="$APPLIED $(basename "$p")"; echo "patch applied: $(basename "$p")"
+        else
+            echo "patch $(basename "$p") does not apply to $TAG; the old engine is untouched"
+            git checkout -q -f "$TAG"; git clean -fdq -e '/build*'; exit 1
+        fi
+    done
     rm -rf build.new
     cmake -B build.new -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON -DGGML_CUDA=ON -DCMAKE_CUDA_COMPILER="$NVCC" -DCMAKE_CUDA_ARCHITECTURES="$ARCHS" -DCMAKE_BUILD_TYPE=Release >/dev/null
     cmake --build build.new -j "$(nproc)" --target llama-server llama-bench 2>&1 | grep -E "error" | tail -5 || true
     [ -x build.new/bin/llama-server ] || { echo "the build failed; the old engine is untouched"; exit 1; }
     echo "$ARCHS" > build.new/.monolith-archs
     echo "$TAG" > build.new/.monolith-tag
+    echo "${APPLIED# }" > build.new/.monolith-patches
     rm -rf build.old; [ -d build ] && mv build build.old; mv build.new build
     echo "built $TAG for compute $ARCHS (the old build is in build.old)"
     sudo -n systemctl restart monolith-brain 2>/dev/null && echo "brain restarted" || echo "now run: monolith restart"
@@ -70,7 +96,8 @@ update)
     NOW=$(cat "$SRC/build/.monolith-tag" 2>/dev/null || echo none)   # the release the running build was made from
     [ -n "$LATEST" ] || { echo "CURRENT could not reach GitHub"; exit 0; }
     if [ "$LATEST" = "$NOW" ]; then echo "CURRENT $NOW"; exit 0; fi
-    if "$0" build --tag "$LATEST" >/tmp/monolith-engine-update.log 2>&1; then echo "BUILT $NOW -> $LATEST"
+    KEEP=$(cat "$SRC/build/.monolith-archs" 2>/dev/null || true)   # keep the archs the running build has (a V100 planned for)
+    if "$0" build --tag "$LATEST" ${KEEP:+--archs "$KEEP"} >/tmp/monolith-engine-update.log 2>&1; then echo "BUILT $NOW -> $LATEST"
     else echo "FAILED to build $LATEST (old engine untouched)"; tail -3 /tmp/monolith-engine-update.log; fi
     ;;
 rollback)

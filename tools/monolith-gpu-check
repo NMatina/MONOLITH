@@ -7,6 +7,7 @@ set -u
 BURN=0; [ "${1:-}" = --burn ] && BURN="${2:-10}"
 CFG="${MONOLITH_CONFIG_DIR:-$HOME/.config/monolith}/monolith.env"
 ENGINE=""; [ -f "$CFG" ] && ENGINE=$(sed -n 's/^MONOLITH_ENGINE=//p' "$CFG" | tr -d '"' | tail -1)
+ENGINE="${ENGINE//\$HOME/$HOME}"; ENGINE="${ENGINE//\$\{HOME\}/$HOME}"
 FIX=(); ok() { echo "  [ok] $*"; }; bad() { echo "  [!!] $*"; FIX+=("$*"); }; note() { echo "  [..] $*"; }
 
 echo "=== 1. Cards on the board (PCI, before any driver) ==="
@@ -27,8 +28,8 @@ if [ -z "$DRV" ]; then
 else
     echo "  driver $DRV ($([ $OPEN = 1 ] && echo open kernel module || echo proprietary kernel module))"
     MAJ=${DRV%%.*}
-    if [ $VOLTA -gt 0 ] && { [ "$MAJ" -ge 590 ] || [ $OPEN = 1 ]; }; then
-        bad "the V100s need the NVIDIA 580 driver, proprietary (not -open): 590+ ignores Volta and the open module never ran it. Fix: sudo apt install nvidia-driver-580 (or the 580 .run file), reboot"
+    if { [ $VOLTA -gt 0 ] || [ "${GPUCHECK_PLAN:-1}" = 1 ]; } && { [ "$MAJ" -ge 590 ] || [ $OPEN = 1 ]; }; then
+        bad "the V100s need the NVIDIA 580 driver, proprietary (not -open): 590+ ignores Volta and the open module never ran it. It also runs the 3050. Fix: the 580 .run file from nvidia.com with -m=kernel (or sudo apt install nvidia-driver-580), then reboot"
     else
         ok "driver can run every card here"
     fi
@@ -63,6 +64,18 @@ if [ -n "$ENGINE" ] && [ -x "$ENGINE" ]; then
     CUDART=$(ldd "$ENGINE" 2>/dev/null | grep -o 'libcudart\.so\.[0-9]*' | head -1)
     [ -z "$CUDART" ] && CUDART=$(find "$(dirname "$ENGINE")" -maxdepth 1 -name 'libggml-cuda*' 2>/dev/null | head -1 | xargs -r ldd 2>/dev/null | grep -o 'libcudart\.so\.[0-9]*' | head -1)
     echo "  llama.cpp: $ENGINE (${CUDART:-CUDA runtime not found})"
+    CACHE="$(dirname "$(dirname "$(dirname "$ENGINE")")")/build/CMakeCache.txt"
+    ARCH=$(sed -n 's/^CMAKE_CUDA_ARCHITECTURES[^=]*=//p' "$CACHE" 2>/dev/null | head -1)
+    if [ -n "$ARCH" ]; then
+        echo "  built for CUDA architectures: $ARCH"
+        if ! echo "$ARCH" | grep -qE '(^|[;,])70([;,]|$)|all'; then
+            if [ $VOLTA -gt 0 ] || [ "${GPUCHECK_PLAN:-1}" = 1 ]; then
+                bad "llama.cpp has no V100 (sm_70) code yet. Rebuild once: cd $(dirname "$(dirname "$(dirname "$ENGINE")")") && cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=\"70;86\" && cmake --build build -j --config Release"
+            fi
+        else
+            ok "llama.cpp has V100 code"
+        fi
+    fi
     case "$CUDART" in *.so.1[3-9]) bad "llama.cpp is built with CUDA ${CUDART##*.}, which has no Volta code: rebuild it with CUDA 12.x (12.8/12.9) and -DCMAKE_CUDA_ARCHITECTURES=\"70;86\"";; esac
     DEV=$("$ENGINE" --list-devices 2>&1 | grep -iE 'V100|CUDA[0-9]' | head -4)
     [ -n "$DEV" ] && while IFS= read -r d; do echo "  $d"; done <<<"$DEV"
@@ -100,5 +113,9 @@ if [ "$BURN" -gt 0 ] 2>/dev/null && nvidia-smi -L 2>/dev/null | grep -q V100; th
 fi
 
 echo
-if [ ${#FIX[@]} -eq 0 ]; then echo "READY: the cards are good to use."; exit 0; fi
+if [ ${#FIX[@]} -eq 0 ]; then
+    if [ $VOLTA -gt 0 ]; then echo "READY: the V100s are good to use."; else echo "No V100 in yet: nothing blocks them. Run this again after you plug them in."; fi
+    exit 0
+fi
+[ $VOLTA -eq 0 ] && echo "No V100 in yet. Do these first, then plug them in and run this again:"
 echo "TO FIX (${#FIX[@]}):"; for f in "${FIX[@]}"; do echo "  - $f"; done; exit 1

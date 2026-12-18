@@ -134,7 +134,7 @@ deploy() {
     if [ -d "$SRC/engine-patches" ]; then
         runuser -u "$MONO_USER" -- mkdir -p "$me_home/engines/patches"
         for p in "$SRC"/engine-patches/*.patch; do
-            [ -f "$p" ] && runuser -u "$MONO_USER" -- cp -n "$p" "$me_home/engines/patches/" 2>/dev/null || true
+            [ -f "$p" ] && runuser -u "$MONO_USER" -- cp "$p" "$me_home/engines/patches/" 2>/dev/null || true   # 8.7: shipped patches are kept current
         done
     fi
     [ -x "$PREFIX/tools/monolith-memory" ] && MONO_USER="$MONO_USER" MONO_HOME="$me_home" "$PREFIX/tools/monolith-memory" setup >>"$LOG" 2>&1 || true

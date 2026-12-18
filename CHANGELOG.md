@@ -1,5 +1,11 @@
 # Changelog
 
+## 8.7 (2026-12-17)
+
+- llama.cpp b13436 and newer no longer built here: a new CUDA file pulls in GCC 12's AMX headers, which CUDA 12.0 cannot read, so every engine update (the nightly one too) stopped at the compile step. New engine patch `0002-cuda12.0-gcc12-pause.patch` fixes it, so updates move again and newer models load (Mistral 5 Nano / NemoChonk needs b13445 or later).
+- The Quokka patch is rebased for the newer llama.cpp.
+- Patches that ship with MONOLITH are now kept current on update (before, an older copy stayed in place).
+
 ## 8.6 (2026-12-17)
 
 - New model types before llama.cpp has them: put a patch in `~/engines/patches/` and `monolith-engine build` applies it on every build, the nightly update too. If a newer llama.cpp no longer takes the patch, that update stops and the working engine stays (so the model keeps running). `monolith-engine status` lists the patches in the running build.

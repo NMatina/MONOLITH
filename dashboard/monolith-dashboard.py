@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 8.7 · 2026-12-17"
-RELEASE = "8.7"
+VERSION = "MONOLITH 8.8 · 2026-12-20"
+RELEASE = "8.8"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -1756,18 +1756,24 @@ GPREV = {"cores": None, "net": None}
 
 
 GPU_NOW = {}
+GPUS_NOW = {}   # 8.8: every card, by nvidia-smi index (the Command tab)
 
 
 def gpu_stream():
     """One long-running nvidia-smi printing every 250 ms (cheap), instead of spawning it 4x a second."""
     while True:
         try:
-            p = subprocess.Popen(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.gr,clocks.mem,fan.speed,pstate,power.limit,clocks.max.gr,utilization.memory,name",
+            p = subprocess.Popen(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.gr,clocks.mem,fan.speed,pstate,power.limit,clocks.max.gr,utilization.memory,name,index",
                                   "--format=csv,noheader,nounits", "-lms", "250"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
             for line in p.stdout:
                 f = [x.strip() for x in line.split(",")]
                 try:
                     num = lambda v: float(v) if v not in ("[N/A]", "", "N/A") else 0
+                    gi = int(num(f[13])) if len(f) > 13 else 0   # 8.8: one line per card; GPU_NOW stays card 0
+                    GPUS_NOW[gi] = {"util": num(f[0]), "used": num(f[1]), "total": num(f[2]), "temp": num(f[3]), "power": num(f[4]),
+                                    "plimit": num(f[9]), "name": f[12] if len(f) > 12 else "GPU", "t": time.time()}
+                    if gi:
+                        continue
                     GPU_NOW.update(util=num(f[0]), used=num(f[1]), total=num(f[2]), temp=num(f[3]), power=num(f[4]),
                                    clk=num(f[5]), memclk=num(f[6]), fan=num(f[7]), pstate=f[8], plimit=num(f[9]), maxclk=num(f[10]),
                                    memutil=num(f[11]) if len(f) > 11 else 0, name=f[12] if len(f) > 12 else "GPU", t=time.time())
@@ -1908,6 +1914,257 @@ def sample():
             "links": {"library": LIBRARY_URL, "ai": chat_url()}, "chat": chat_mode(), "version": VERSION,
             "svc": cached("svc", 4, lambda: {"ai": port_up("http://127.0.0.1:%d" % int(os.environ.get("MONOLITH_HARNESS_PORT") or 3080)) if chat_mode() == "dsh" else port_up(AI_URL), "lib": port_up(LIBRARY_URL)}), "libcats": LIBCATS, "queue": list(LIB_QUEUE), "logdir": LOG_DIR.replace(HOME, "~"),
         }
+
+
+# ---------------------------------------------------------------- 8.8 ⌘ COMMAND: one screen for the whole machine
+# Modes reconfigure the brains in one click; the timeline keeps 12 hours of load and shows the next 12 hours of jobs;
+# attention, activity and protection gather what used to live in five tabs. History is one sample a minute.
+CMD_FILE = os.path.join(STATE_DIR, "command.json")
+CMD_HIST = collections.deque(maxlen=720)
+CMD_ACT = collections.deque(maxlen=80)
+CMD_LOCK = threading.Lock()
+CMD_CFG = {"swarm_slot": "high", "mode": ""}
+CMD_MODES = [
+    {"id": "focus",  "label": "FOCUS",  "sub": "one big brain, full power"},
+    {"id": "swarm",  "label": "SWARM",  "sub": "many agents at once"},
+    {"id": "create", "label": "CREATE", "sub": "cards free for Studio"},
+    {"id": "idle",   "label": "IDLE",   "sub": "everything unloaded, quiet"},
+]
+
+
+def cmd_load_file():
+    try:
+        with open(CMD_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        CMD_CFG.update({k: v for k, v in (d.get("cfg") or {}).items() if k in CMD_CFG})
+        for h in d.get("hist") or []:
+            if isinstance(h, dict) and time.time() - h.get("t", 0) < 43200:
+                CMD_HIST.append(h)
+        for a in d.get("act") or []:
+            if isinstance(a, dict):
+                CMD_ACT.append(a)
+    except (OSError, ValueError):
+        pass
+
+
+def cmd_save_file():
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        tmp = CMD_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"cfg": CMD_CFG, "hist": list(CMD_HIST), "act": list(CMD_ACT)}, f)
+        os.replace(tmp, CMD_FILE)
+        give_to_user(CMD_FILE)
+    except OSError:
+        pass
+
+
+def cmd_event(text, kind="info"):
+    with CMD_LOCK:
+        if CMD_ACT and CMD_ACT[-1].get("text") == text and time.time() - CMD_ACT[-1].get("t", 0) < 120:
+            return
+        CMD_ACT.append({"t": time.time(), "text": text[:160], "kind": kind})
+
+
+def cmd_gpus():
+    now = time.time()
+    return [dict(v, i=k) for k, v in sorted(GPUS_NOW.items()) if now - v.get("t", 0) < 10]
+
+
+def cmd_brains():
+    """Slots with their state, plus busy/total request slots for the loaded ones (never wakes a brain)."""
+    st = models_state() or {}
+    rows = []
+    for r in st.get("slots") or []:
+        if not r.get("path"):
+            continue
+        row = {"slot": r["slot"], "name": os.path.basename(r["path"]).replace(".gguf", ""), "status": r.get("status"),
+               "default": r.get("default"), "lora": bool(r.get("lora"))}
+        if r.get("status") == "loaded":
+            def slots_of(name=r["name"]):
+                with urllib.request.urlopen("http://127.0.0.1:18081/slots?autoload=false&model=" + quote(name), timeout=2) as x:
+                    return json.load(x)
+            try:
+                sl = cached("cmd_slots_" + r["slot"], 2, slots_of)
+                row["busy"] = sum(1 for x in sl if x.get("is_processing"))
+                row["parallel"] = len(sl)
+                row["ctx"] = max((x.get("n_ctx") or 0) for x in sl) if sl else 0
+            except Exception:
+                pass
+        rows.append(row)
+    return rows
+
+
+def cmd_detect(brains, gpus):
+    loaded = [b for b in brains if b.get("status") in ("loaded", "loading")]
+    if not loaded:
+        comfy = any(g.get("used", 0) > 2500 for g in gpus) and port_up("http://127.0.0.1:8188")
+        return "create" if comfy else "idle"
+    if any(b["slot"] == CMD_CFG.get("swarm_slot") and (b.get("busy") or 0) >= 2 for b in loaded):
+        return "swarm"
+    if CMD_CFG.get("mode") in ("swarm", "focus") and any(b["slot"] == (CMD_CFG.get("swarm_slot") if CMD_CFG["mode"] == "swarm" else next((x["slot"] for x in brains if x.get("default")), "")) for b in loaded):
+        return CMD_CFG["mode"]
+    return "focus"
+
+
+def cmd_age(t):
+    if not t:
+        return None
+    try:
+        return time.time() - float(t)
+    except (TypeError, ValueError):
+        return None
+
+
+def cmd_protection():
+    b = NERD.get("backup") or {}
+    out = []
+    snap = b.get("newest_snap")
+    snap_t = None
+    if isinstance(snap, (int, float)):
+        snap_t = snap
+    elif isinstance(snap, str):
+        try:
+            snap_t = time.mktime(time.strptime(snap[:19].replace("_", " ").replace("T", " "), "%Y-%m-%d %H-%M-%S"))
+        except ValueError:
+            try:
+                snap_t = time.mktime(time.strptime(snap[:16].replace("T", " "), "%Y-%m-%d %H:%M"))
+            except ValueError:
+                snap_t = None
+    age = cmd_age(snap_t)
+    out.append({"id": "timeshift", "label": "Timeshift snapshot", "ok": age is not None and age < 36 * 3600 and b.get("drive_mounted", True),
+                "age": age, "note": "%d snapshots" % (b.get("snap_count") or 0) if b else "not read yet"})
+    bundles = glob.glob(os.path.join(HOME, "Documents", "code-backups", "**", "*.bundle"), recursive=True)
+    newest = max((os.path.getmtime(f) for f in bundles), default=0)
+    age = cmd_age(newest) if newest else None
+    out.append({"id": "code", "label": "Code bundles", "ok": age is not None and age < 8 * 86400, "age": age,
+                "note": "%d repos" % len(bundles) if bundles else "none found"})
+    up = update_status()
+    age = cmd_age(up.get("at") or up.get("checked"))
+    out.append({"id": "update", "label": "MONOLITH update", "ok": up.get("state") in ("current", "updated", "available"),
+                "age": age, "note": (up.get("message") or "")[:60]})
+    try:
+        eng = open(os.path.join(HOME, "engines", "llama.cpp", "build", ".monolith-tag")).read().strip()
+        age = cmd_age(os.path.getmtime(os.path.join(HOME, "engines", "llama.cpp", "build", ".monolith-tag")))
+    except OSError:
+        eng, age = "", None
+    out.append({"id": "engine", "label": "Engine build", "ok": bool(eng), "age": age, "note": eng or "unknown"})
+    return out
+
+
+def cmd_schedule():
+    """The next 12 hours of planned jobs, as minutes from now."""
+    now = time.time()
+    lt = time.localtime(now)
+    items = []
+
+    def nxt(hh, mm):
+        t = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, hh, mm, 0, 0, 0, -1))
+        return t if t > now else t + 86400
+    up = update_status()
+    if up.get("nightly", True):
+        try:
+            hh, mm = [int(x) for x in str(up.get("at_time", "06:47")).split(":")[:2]]
+            items.append({"t": nxt(hh, mm), "label": "Nightly update (MONOLITH, engine, harness)"})
+        except ValueError:
+            pass
+    items.append({"t": now + (900 - (now % 900)), "label": "Backup check"})
+    sched = (NERD.get("backup") or {}).get("schedule")
+    if sched:
+        items.append({"t": nxt(0, 0), "label": "Timeshift (%s)" % str(sched)[:30]})
+    return sorted([dict(x, m=round((x["t"] - now) / 60)) for x in items if x["t"] - now <= 12 * 3600], key=lambda x: x["t"])
+
+
+def cmd_attention(gpus, prot, brains):
+    a = []
+    for g in gpus:
+        if g.get("temp", 0) >= 85:
+            a.append({"level": "red", "text": "GPU %d at %d°C" % (g["i"], g["temp"])})
+        elif g.get("temp", 0) >= 80:
+            a.append({"level": "amber", "text": "GPU %d warm: %d°C" % (g["i"], g["temp"])})
+    for p in prot:
+        if not p["ok"]:
+            a.append({"level": "amber", "text": "%s needs a look" % p["label"]})
+    for b in brains:
+        if b.get("status") == "failed" or b.get("failed"):
+            a.append({"level": "red", "text": "%s brain failed to load" % b["slot"].upper()})
+    ec = STATE.get("errcounts") or {}
+    if (ec.get("p0") or 0) > 0:
+        a.append({"level": "red", "text": "%d critical errors in the logs" % ec["p0"]})
+    return a
+
+
+def cmd_sample():
+    gpus = cmd_gpus()
+    si = (STATE.get("extra") or {}).get("sys") or {}
+    try:
+        brains = cmd_brains()
+    except Exception:
+        brains = []
+    with CMD_LOCK:
+        CMD_HIST.append({"t": round(time.time()), "cpu": si.get("cpu_pct"),
+                         "ram": round(100 * si["ram_used"] / si["ram_total"]) if si.get("ram_total") else None,
+                         "gpu": [round(g.get("util", 0)) for g in gpus],
+                         "busy": sum(b.get("busy") or 0 for b in brains)})
+        prev = CMD_CFG.get("_seen") or {}
+        now_st = {b["slot"]: b.get("status") for b in brains}
+    for k, v in now_st.items():
+        if prev.get(k) != v and prev:
+            cmd_event("%s brain %s" % (k.upper(), v), "brain")
+    CMD_CFG["_seen"] = now_st
+    if len(CMD_HIST) % 10 == 0:
+        cmd_save_file()
+
+
+def command_state():
+    gpus = cmd_gpus()
+    brains = cmd_brains()
+    prot = cached("cmd_prot", 30, cmd_protection)
+    si = (STATE.get("extra") or {}).get("sys") or {}
+    disks = []
+    for label, path in (("NVMe", HOME), ("SLOW STORAGE", "/media/%s/SLOW STORAGE" % USER)):
+        try:
+            du_ = shutil.disk_usage(path)
+            disks.append({"label": label, "used": du_.used, "total": du_.total})
+        except OSError:
+            pass
+    detected = cmd_detect(brains, gpus)
+    with CMD_LOCK:
+        hist = list(CMD_HIST)
+        act = list(CMD_ACT)[-14:][::-1]
+    return {"now": time.time(), "modes": CMD_MODES, "mode": detected, "want": CMD_CFG.get("mode"), "swarm_slot": CMD_CFG.get("swarm_slot"),
+            "gpus": gpus, "brains": brains, "sys": {k: si.get(k) for k in ("cpu", "threads", "cpu_pct", "load", "ram_total", "ram_used", "uptime", "os", "kernel")},
+            "disks": disks, "protection": prot, "schedule": cmd_schedule(), "attention": cmd_attention(gpus, prot, brains),
+            "activity": act, "hist": hist, "version": VERSION}
+
+
+def command_mode(body):
+    m = str(body.get("mode", ""))
+    if m == "swarm_slot":
+        s = str(body.get("slot", ""))
+        if s not in ("low", "medium", "high", "ultra", "uncensored"):
+            return {"msg": "unknown slot"}
+        CMD_CFG["swarm_slot"] = s
+        cmd_save_file()
+        return {"msg": "SWARM now uses %s" % s.upper()}
+    if m not in [x["id"] for x in CMD_MODES]:
+        return {"msg": "unknown mode"}
+    st = models_state() or {}
+    slots = [r for r in st.get("slots") or [] if r.get("path")]
+    top = next((r["slot"] for r in slots if r.get("default")), None)
+    want = {"focus": top, "swarm": CMD_CFG.get("swarm_slot") if any(r["slot"] == CMD_CFG.get("swarm_slot") for r in slots) else top}.get(m)
+    msgs = []
+    for r in slots:
+        if r.get("status") in ("loaded", "loading") and r["slot"] != want:
+            msgs.append(models_act({"act": "unload", "slot": r["slot"]}).get("msg", ""))
+    if want and not any(r["slot"] == want and r.get("status") in ("loaded", "loading") for r in slots):
+        msgs.append(models_act({"act": "load", "slot": want}).get("msg", ""))
+    CMD_CFG["mode"] = m
+    _TTL.pop("models_state", None)
+    cmd_event("mode → %s%s" % (m.upper(), " (" + want.upper() + ")" if want else ""), "mode")
+    cmd_save_file()
+    return {"msg": "%s: %s" % (m.upper(), "; ".join(x for x in msgs if x) or "already set")}
+
 
 
 PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><title>MONOLITH Dashboard</title>
@@ -2417,13 +2674,52 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 @media (max-height:760px){.mutx .sm{display:none}.hf-mid{min-height:70px}.hifi{gap:.6vh}}
 #vz-prev{display:block;flex:none;width:100%;height:auto;cursor:zoom-in;background:#05070d;border:var(--bw,1px) solid #21262d;border-radius:calc(8px*var(--rk,1));box-shadow:inset 0 0 24px rgba(0,0,0,.7)}
 #vzpcap{opacity:0!important}#vzpw:hover #vzpcap{opacity:1!important}
+/* 8.8 ⌘ COMMAND: instruments */
+#pane-command{overflow:auto;background:radial-gradient(ellipse at 30% 0%,#161b2e 0%,#0d1117 60%)}
+.cmd{display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:12px;padding:12px 14px 18px;max-width:1900px;margin:0 auto}
+.cmd .cp{background:linear-gradient(180deg,#161b22,#0f141b);border:1px solid #30363d;border-radius:10px;padding:10px 12px;position:relative;box-shadow:0 0 0 1px #0d1117 inset,0 6px 24px #00000055}
+.cmd .cp::before{content:"";position:absolute;left:10px;right:10px;top:0;height:1px;background:linear-gradient(90deg,transparent,#a371f7aa,transparent)}
+.cmd .ch{display:flex;align-items:center;gap:.6em;font-size:.82em;letter-spacing:.18em;color:#8b949e;text-transform:uppercase;margin-bottom:8px}
+.cmd .ch b{color:#c9d1d9;letter-spacing:.14em}.cmd .ch .rt{margin-left:auto;color:#6e7681;letter-spacing:.05em;text-transform:none}
+.cmd .span2{grid-column:span 2}.cmd .span3{grid-column:1/-1}
+.cmdhero{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.cmdhero h2{margin:0;font-size:1.5em;text-shadow:0 0 18px #a371f788;letter-spacing:.28em;color:#c9d1d9}.cmdhero h2 i{font-style:normal;color:#a371f7}
+.cmdhero .st{color:#6e7681;font-size:.85em;letter-spacing:.1em}
+.cmdmodes{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap}
+.cmdmode{min-width:9.5em;text-align:left;background:#0d1117;border:1px solid #30363d;border-radius:8px;color:#8b949e;padding:.55em .8em;cursor:pointer;font:inherit}
+.cmdmode b{display:block;color:#c9d1d9;letter-spacing:.2em;font-size:.95em}.cmdmode small{font-size:.78em}
+.cmdmode:hover{border-color:#a371f7}.cmdmode.on{border-color:#a371f7;box-shadow:0 0 14px #a371f766,0 0 0 1px #a371f7 inset;background:#a371f714}
+.cmdmode.on b::after{content:" ●";color:#3fb950;font-size:.8em}
+.cmdmode.det{border-style:dashed}
+.cringrow{display:flex;gap:10px;flex-wrap:wrap;justify-content:space-around;align-items:center}
+.cring{position:relative;display:inline-block;text-align:center}.cring svg{display:block}
+.cring .rv{position:absolute;left:0;right:0;top:50%;transform:translateY(-58%);font-weight:bold;color:#e6edf3;line-height:1}
+.cring .rl{position:absolute;left:0;right:0;top:50%;transform:translateY(55%);color:#8b949e;font-size:.72em;letter-spacing:.16em;text-transform:uppercase}
+.cring .rs{color:#6e7681;font-size:.75em;margin-top:2px;max-width:12em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seg{display:flex;gap:2px;height:.85em;margin:3px 0 7px}.seg i{flex:1;background:#21262d;border-radius:1px}.seg i.on{background:#a371f7;box-shadow:0 0 5px #a371f799}
+.seg i.on.w{background:#d29922;box-shadow:0 0 5px #d2992299}.seg i.on.r{background:#f85149;box-shadow:0 0 5px #f8514999}
+.meter{display:flex;justify-content:space-between;font-size:.82em;color:#8b949e}.meter b{color:#c9d1d9;font-weight:normal}
+.cmdrow{display:flex;align-items:center;gap:.6em;padding:.35em 0;border-bottom:1px dashed #21262d;font-size:.9em}.cmdrow:last-child{border-bottom:none}
+.cmdrow .dot{width:.6em;height:.6em;border-radius:50%;background:#6e7681;flex:none}.cmdrow .dot.ok{background:#3fb950;box-shadow:0 0 6px #3fb950}.cmdrow .dot.bad{background:#d29922;box-shadow:0 0 6px #d29922}.cmdrow .dot.red{background:#f85149;box-shadow:0 0 6px #f85149}.cmdrow .dot.live{background:#a371f7;box-shadow:0 0 8px #a371f7;animation:cmdp 1.4s infinite}
+@keyframes cmdp{50%{opacity:.35}}
+.cmdrow .r{margin-left:auto;color:#6e7681;white-space:nowrap}
+.cmdbig{font-size:2.1em;color:#e6edf3;font-weight:bold;line-height:1}.cmdbig small{font-size:.4em;color:#8b949e;letter-spacing:.15em;margin-left:.3em}
+.cmdkpis{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:8px}.cmdkpis>div{background:#0d1117;border:1px solid #21262d;border-radius:8px;padding:.5em .6em}
+.cmdkpis label{display:block;font-size:.7em;letter-spacing:.18em;color:#6e7681;text-transform:uppercase}
+#cmd-tl{width:100%;height:190px;display:block}
+.cmdtlk{display:flex;gap:1.2em;font-size:.78em;color:#8b949e;margin-top:4px}.cmdtlk i{display:inline-block;width:.9em;height:.25em;vertical-align:middle;margin-right:.35em}
+.cmdstrip{display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:6px 12px;margin:0 0 8px;border:1px solid #30363d;border-radius:10px;background:linear-gradient(90deg,#161b22,#0f141b);cursor:pointer}
+.cmdstrip:empty{display:none}.cmdstrip .lbl{font-size:.72em;letter-spacing:.2em;color:#6e7681}
+#topg{display:inline-flex;gap:4px;align-items:center;cursor:pointer}#topg:empty{display:none}
+@media (max-width:1200px){.cmd{grid-template-columns:1fr 1fr}.cmd .span2{grid-column:1/-1}}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 8.7">8.7</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 8.8">8.8</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span id=topg onclick="tab('command')"></span><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
 <span class=hoscope><span class=hophase id=hophase>OFFLINE</span><span class=hobar id=hobar aria-hidden=true><i id=holv></i><b id=hogt></b></span></span></button></span>
 <div class=tabs>
+<div class=tab data-t=command onclick="tab('command')">⌘ Command</div>
 <div class=tab data-t=ai onclick="tab('ai')">🤖 MONOLITH<a class=pop id=ai href="http://localhost:8080" target=_blank title="open in its own tab" onclick="event.stopPropagation()">↗</a></div>
 <div class=tab data-t=harness onclick="tab('harness')">🛠 Harness<a class=pop href="/harness/open" target=_blank title="open DSH in its own tab" onclick="event.stopPropagation()">↗</a></div>
 <div class=tab data-t=lib onclick="tab('lib')">📚 Library<a class=pop id=lib href="http://localhost:8890" target=_blank title="open in its own tab" onclick="event.stopPropagation()">↗</a></div>
@@ -2443,6 +2739,19 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 <div class=mini id=mini><span class=mgrip id=mgrip title="drag to move the music player (double-click: back to the corner)"></span><button onclick="muPrev()" title="previous">⏮</button><button id=mu-pp onclick="muToggle()" title="play / pause">▶</button><button onclick="muNext()" title="next">⏭</button><button id=mu-mute onclick="muMute()" title="mute">🔊</button>
 <canvas id=mu-eqc title="drag to move · double-click to open Music"></canvas><div class=mt onclick="tab('music')" title="open Music"><b id=mu-t>🎵 press ▶ for music</b><span id=mu-s>MONOLITH Synth · classical · free</span></div></div>
 <audio id=mu-audio preload=auto></audio><button id=ecobtn style="display:none" class=ecob onclick="ecoCycle()" title="AUTO: full speed while you use the page, slower when idle, no glow when the GPU is busy · ECO: always light · MAX: always full">⚡ AUTO</button><div class=sub id=sub style="display:none">loading…</div></div>
+<div class=pane id=pane-command><div class=cmd>
+<div class="cp span3"><div class=cmdhero><div><h2>MONOLITH<i>//</i>COMMAND</h2><div class=st id=cmd-sub>reading the machine…</div></div>
+<div class=cmdmodes id=cmd-modes></div></div></div>
+<div class="cp"><div class=ch><b>GPU</b> utilisation<span class=rt id=cmd-gname></span></div><div class=ringrow id=cmd-gpu></div></div>
+<div class="cp"><div class=ch><b>Memory</b><span class=rt>VRAM · RAM · disks</span></div><div id=cmd-mem></div></div>
+<div class="cp"><div class=ch><b>CPU</b><span class=rt id=cmd-cpun></span></div><div class=ringrow id=cmd-cpu></div></div>
+<div class="cp"><div class=ch><b>AI models</b><span class=rt>live brains</span></div><div class=cmdkpis id=cmd-kpi></div><div id=cmd-brains></div></div>
+<div class="cp"><div class=ch><b>Need attention</b><span class=rt id=cmd-attn-n></span></div><div id=cmd-attn></div></div>
+<div class="cp"><div class=ch><b>Protection</b><span class=rt>backups · updates</span></div><div id=cmd-prot></div></div>
+<div class="cp span2"><div class=ch><b>Timeline</b><span class=rt>past 12 h load · next 12 h jobs</span></div><canvas id=cmd-tl></canvas>
+<div class=cmdtlk><span><i style="background:#a371f7"></i>GPU</span><span><i style="background:#39d0c0"></i>CPU</span><span><i style="background:#3fb950"></i>RAM</span><span><i style="background:#d29922"></i>planned job</span></div></div>
+<div class="cp"><div class=ch><b>Mission control</b><span class=rt>coming up</span></div><div id=cmd-sched></div><div class=ch style="margin-top:10px"><b>Activity</b></div><div id=cmd-act></div></div>
+</div></div>
 <div class=pane id=pane-dash>
 <div class=wrap><div class=left>
 <div class=leds id=sys style="display:none">
@@ -2474,7 +2783,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 <div class=nntop><b>🧠 MONOLITH · NEURAL NET</b><span class=g id=nn-status>loading brain…</span><input id=nn-q placeholder="search memories… (Enter to fly)" oninput="nnSearch(this.value)" onkeydown="nnSearch(this.value)"><button onclick="nnReset()">⟲ reset view</button><button onclick="nnLoad(true)">↻ reload brain</button></div>
 <div class=nnleg id=nn-legend></div><div class=nncard id=nn-card></div>
 <div class=nnhelp>scroll = zoom · drag = pan · drag node = move · click = placard · double-click = fly to</div></div></div>
-<div class=pane id=pane-sys><div class=sysgrid>
+<div class=pane id=pane-sys><div class=cmdstrip onclick="tab('command')" title="open ⌘ Command"></div><div class=sysgrid>
 <div class="sc big"><h3>🧠 Top memory users <span class=g>grouped by app · real memory (PSS)</span></h3><div id=s-procs></div></div>
 <div class=sc><h3>🌡 Temperatures</h3><canvas id=s-temph class=minichart></canvas><div id=s-temps></div></div>
 <div class=sc><h3>💾 Backups</h3><div id=s-backup></div></div>
@@ -2508,7 +2817,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 <div class=sc style="display:flex;flex-direction:column"><h3 id=art-outh>▶ Output</h3><pre id=art-out>Press ▶ Run for programs (.py .sh .js …) — they run as you, not root, and stop after 2 minutes.
 HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock" style="display:none"></iframe>
 <div style="display:flex;gap:.4em;margin-top:.4em"><input id=art-in placeholder="type input for the running program — Enter sends" onkeydown="if(event.key==='Enter')artInput()"><button onclick="artInput()">send</button></div></div></div></div></div>
-<div class=pane id=pane-harness><div class=addwrap><div class=addhead><b>🛠 Harness</b>
+<div class=pane id=pane-harness><div class=addwrap><div class=cmdstrip onclick="tab('command')" title="open ⌘ Command"></div><div class=addhead><b>🛠 Harness</b>
 <span class=hsw><button id=hv-inst class=act onclick="hView('inst')">Installed</button><button id=hv-store onclick="hView('store')" style="font-weight:bold;color:#3fb950">🧩 ADD EXTENSIONS</button></span>
 <span class=g id=h-sub>loading…</span><span style="margin-left:auto"></span>
 <label class=g><input type=checkbox id=h-on style="flex:none;width:auto" onchange="hSet('harness',this.checked)"> Harness on</label>
@@ -2564,7 +2873,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div style="text-align:center;padding:.6em"><button id=hs-more onclick="hStore(false)" style="display:none">Load more</button></div></div>
 </div></div>
 <div id=hdet class=mbg onclick="if(event.target===this)this.classList.remove('open')"><div class=mwin style="height:auto;max-height:90vh;width:min(1100px,94vw);overflow:auto;padding:1.2em" id=hdet-body></div></div>
-<div class=pane id=pane-bk><div class=bkwrap>
+<div class=pane id=pane-bk><div class=bkwrap><div class=cmdstrip onclick="tab('command')" title="open ⌘ Command"></div>
 <div class=bkhead><b>💾 BACKUPS</b><span class=g id=bk-sub>reading Timeshift…</span>
 <input id=bk-comment placeholder="comment for a new snapshot (optional)" style="max-width:320px;margin-left:auto"><button class=go onclick="bkSnap()">📸 Snapshot now</button>
 <button class=usbbtn onclick="bkUsbOpen('all')">🔌 Make rescue / restore USB stick</button></div>
@@ -2614,7 +2923,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <span style="margin-left:auto"></span><input id=st-q placeholder="Quick draw: describe a picture" style="width:28em" onkeydown="if(event.key==='Enter')stDraw()"><button onclick="stDraw()">🖌 Draw</button></div>
 <iframe id=f-studio title="ComfyUI" style="flex:1;width:100%;border:1px solid #30363d;border-radius:8px;background:#0d1117"></iframe>
 <div class=g id=studio-off style="display:none">ComfyUI is off. Switch it on in the Harness tab (Add-ons → 🎨 ComfyUI). The first start installs it and starts downloading Z-Image-Turbo (about 21 GB).</div></div></div>
-<div class=pane id=pane-models><div class=mdl-wrap>
+<div class=pane id=pane-models><div class=mdl-wrap><div class=cmdstrip onclick="tab('command')" title="open ⌘ Command"></div>
 <div class=mdl-head><b>🧬 MODELS</b><span class=g id=mdl-sub>looking…</span>
 <input id=mdl-q placeholder="filter installed…" oninput=mdlRender()>
 <div class=mdl-views><button id=mv-mine class=on onclick="mdlView('mine')">SLOTS &amp; INSTALLED</button><button id=mv-lib onclick="mdlView('lib')">📚 LIBRARY</button></div></div>
@@ -2647,7 +2956,7 @@ HTML pages preview here live, in a locked sandbox.</pre><iframe id=art-frame san
 <div><b>🛰 System</b><p>Top memory users, temperatures, NVMe health, core clocks, internet latency, kernel counters, graphics card.</p></div>
 <div><b>💾 Backups</b><p>Every Timeshift snapshot, snapshot-now, restore USB stick, and a fully offline Rescue Kit (Mint, Zorin, Ventoy, Rescuezilla, SystemRescue…).</p></div>
 <div><b>⬇ Downloads · 🧩 Add-ons · 📜 Logs</b><p>Multi-thread download tracking with resume, every service and container, every error logged and explained.</p></div>
-<div><b>🎨 Themes</b><p>Seven colour themes from the 🎨 button: Neon Ice, Synthwave, Amber CRT, Phosphor, Ember, Deep Sea, Ghost.</p></div>
+<div><b>🎨 Themes</b><p>Eight colour themes from the 🎨 button: Neon Ice, Synthwave, Amber CRT, Phosphor, Ember, Deep Sea, Command (purple), Ghost.</p></div>
 <div><b>🪡 Needle commands</b><p>Type what you want in the ⌘ box (or press /): “put on jazz”, “synthwave theme”, “unload monolith”, “look up penicillin”, “how much vram”. A 35 MB model on the CPU turns it into an action. No GPU, no internet.</p></div>
 <div><b>⛶ Visualizer</b><p>Music → ⛶ Visualizer (or V): full-screen visuals driven by the song that's playing. ← → switch, Esc exits. #1 Neon Horizon, #2 Event Horizon (a black hole that bends light around the music), #3 Fractal Bloom (a kaleidoscope that folds into itself), #4 Plasma Storm (a plasma globe wired to the song), #5 Pulsar Ridges (the last seconds of the song as a mountain range of light), #6 Aurora (northern lights over a lake), #7 Warp Tunnel (fly through a tunnel built from the song). The one you pick stays picked and plays in the Now playing panel as a live preview.</p></div>
 <div><b>🔧 Library › Engines</b><p>Offline gasoline and diesel engine reference (58 engines, 17 field guides), searchable and printable. Firing orders, oil, valve lash, weak points and service tips.</p></div>
@@ -3142,9 +3451,65 @@ if(['pdf','txt','md','html','htm'].includes(ext))return lgShow(name,u,`<iframe s
 lgShow(name,u,`<div class=lgdl><div>${esc(ext.toUpperCase())} files can't be shown inside the browser.<br><a href="${esc(u)}" download>⬇ Open ${esc(name)} in your book reader</a></div></div>`)}
 async function lgSend(files){const s=LIBS&&LIBS.sections.find(x=>x.id===LIBSEC);if(!s||!s.folder)return;for(const f of files){toast('⬆ copying '+f.name+' ('+gb(f.size)+')…');
 try{const r=await fetch('/upload?cat='+encodeURIComponent(s.id)+'&name='+encodeURIComponent(f.name),{method:'POST',headers:{'X-Mono':'1'},body:f});toast((await r.json()).msg)}catch(e){toast('upload failed: '+e)}}libLoad()}
+// ---- 8.8 ⌘ COMMAND: ring gauges, segment bars, timeline; also feeds the mini gauges sprinkled through other tabs
+const CMD={d:null,busy:false};
+function cmdEsc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function cmdCol(p){return p>=90?'#f85149':p>=75?'#d29922':'#a371f7'}
+function cRing(pct,label,val,size,sub,col){pct=Math.max(0,Math.min(100,+pct||0));size=size||120;const r=size/2-9,c=size/2,a0=135,sweep=270,
+ pt=(deg,rr)=>{const t=(deg-90)*Math.PI/180;return[c+rr*Math.cos(t),c+rr*Math.sin(t)]},arc=(d0,d1,rr)=>{const[x0,y0]=pt(d0+90,rr),[x1,y1]=pt(d1+90,rr);return`M${x0.toFixed(1)} ${y0.toFixed(1)}A${rr} ${rr} 0 ${d1-d0>180?1:0} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}`};
+ col=col||cmdCol(pct);let ticks='';for(let i=0;i<=27;i++){const d=a0+sweep*i/27,[x0,y0]=pt(d+90,r+6),[x1,y1]=pt(d+90,r+(i%9?3:1));ticks+=`<line x1="${x0.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${y1.toFixed(1)}" stroke="${i/27*100<=pct?col:'#30363d'}" stroke-width="${i%9?1:2}"/>`}
+ const end=a0+sweep*pct/100;
+ return`<div class=cring><svg width=${size} height=${size} viewBox="0 0 ${size} ${size}">${ticks}<path d="${arc(a0,a0+sweep,r-4)}" stroke="#21262d" stroke-width="${size/13}" fill="none" stroke-linecap="round"/>`+
+ (pct>0.5?`<path d="${arc(a0,end,r-4)}" stroke="${col}" stroke-width="${size/13}" fill="none" stroke-linecap=round style="filter:drop-shadow(0 0 4px ${col})"/>`:'')+
+ `</svg><div class=rv style="font-size:${(size/4.6).toFixed(0)}px">${val!=null?val:Math.round(pct)+'<small style="font-size:.5em">%</small>'}</div><div class=rl>${cmdEsc(label)}</div>${sub!=null?`<div class=rs style="width:${size}px;margin:2px auto 0" title="${cmdEsc(sub)}">${cmdEsc(sub)}</div>`:''}</div>`}
+function cSeg(pct,n){n=n||32;pct=Math.max(0,Math.min(100,+pct||0));let h='';for(let i=0;i<n;i++){const on=(i+.5)/n*100<=pct,w=(i/n)*100;h+=`<i class="${on?'on'+(w>=90?' r':w>=75?' w':''):''}"></i>`}return`<div class=seg>${h}</div>`}
+function cmdGB(b){return (b/1073741824).toFixed(b>=1e11?0:1)}
+function cmdAgo(s){if(s==null)return'never';s=Math.max(0,s);return s<90?'just now':s<5400?Math.round(s/60)+' min ago':s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' d ago'}
+function cmdIn(m){return m<60?'in '+m+' min':'in '+Math.floor(m/60)+' h '+String(m%60).padStart(2,'0')}
+function cmdMini(d){if(!d)return'';let h='';(d.gpus||[]).forEach(g=>{h+=cRing(g.util,'GPU'+(d.gpus.length>1?g.i:''),null,64)+cRing(g.total?100*g.used/g.total:0,'VRAM'+(d.gpus.length>1?g.i:''),null,64)});
+ const s=d.sys||{};h+=cRing(s.cpu_pct,'CPU',null,64)+cRing(s.ram_total?100*s.ram_used/s.ram_total:0,'RAM',null,64);
+ const live=(d.brains||[]).filter(b=>b.status==='loaded');h+=`<div><div class=lbl>MODE</div><div style="color:#a371f7;font-weight:bold;letter-spacing:.2em">${cmdEsc((d.mode||'').toUpperCase())}</div><div class=lbl style="margin-top:3px">${live.length?cmdEsc(live.map(b=>b.slot.toUpperCase()).join(' · ')):'NO BRAIN LOADED'}</div></div>`;return h}
+function cmdTop(d){const el=document.getElementById('topg');if(!el||!d)return;let h='';(d.gpus||[]).slice(0,3).forEach(g=>{h+=cRing(g.util,'',null,30,null)});el.innerHTML=h;el.title='GPU load · open ⌘ Command';
+ document.querySelectorAll('.pane.act .cmdstrip').forEach(x=>{x.innerHTML=cmdMini(d)})}
+function cmdRender(d){CMD.d=d;cmdTop(d);if(CUR!=='command')return;const s=d.sys||{};
+ document.getElementById('cmd-sub').textContent=(d.version||'')+' · up '+(s.uptime?(s.uptime>=86400?Math.floor(s.uptime/86400)+'d ':'')+Math.floor(s.uptime%86400/3600)+'h '+Math.floor(s.uptime%3600/60)+'m':'?')+' · load '+([].concat(s.load||[]).join(' ')||'?')+' · mode '+(d.mode||'').toUpperCase();
+ document.getElementById('cmd-modes').innerHTML=(d.modes||[]).map(m=>`<button class="cmdmode${d.mode===m.id?' on':''}${d.want&&d.want!==d.mode&&d.want===m.id?' det':''}" onclick="cmdMode('${m.id}')" title="${cmdEsc(m.sub)}"><b>${m.label}</b><small>${cmdEsc(m.sub)}</small></button>`).join('');
+ const gp=d.gpus||[];document.getElementById('cmd-gname').textContent=gp.length?gp.length+' card'+(gp.length>1?'s':''):'no card seen';
+ document.getElementById('cmd-gpu').innerHTML=gp.length?gp.map(g=>cRing(g.util,'GPU '+g.i,null,gp.length>2?104:gp.length>1?128:156,(g.name||'').replace(/NVIDIA |GeForce |Tesla |-PCIE.*/g,'')+' · '+Math.round(g.temp)+'°C · '+Math.round(g.power)+'W')).join(''):'<div class=cmdrow>nvidia-smi is not answering</div>';
+ let m='';gp.forEach(g=>{const p=g.total?100*g.used/g.total:0;m+=`<div class=meter><span>VRAM ${g.i}</span><b>${(g.used/1024).toFixed(1)} / ${(g.total/1024).toFixed(0)} GB</b></div>`+cSeg(p)});
+ if(s.ram_total)m+=`<div class=meter><span>RAM</span><b>${cmdGB(s.ram_used)} / ${cmdGB(s.ram_total)} GB</b></div>`+cSeg(100*s.ram_used/s.ram_total);
+ (d.disks||[]).forEach(x=>{m+=`<div class=meter><span>${cmdEsc(x.label)}</span><b>${cmdGB(x.total-x.used)} GB free</b></div>`+cSeg(100*x.used/x.total,24)});document.getElementById('cmd-mem').innerHTML=m;
+ document.getElementById('cmd-cpun').textContent=(s.cpu||'').replace(/\(R\)|\(TM\)|CPU|Processor/g,'').trim()+(s.threads?' · '+s.threads+' threads':'');
+ const g0=gp[0]||{};document.getElementById('cmd-cpu').innerHTML=cRing(s.cpu_pct,'CPU',null,128,'all threads')+(gp.length?cRing(Math.min(100,gp.reduce((a,g)=>a+g.temp,0)/gp.length),'GPU TEMP',Math.round(gp.reduce((a,g)=>a+g.temp,0)/gp.length)+'°',96,'average',gp.some(g=>g.temp>=80)?'#d29922':'#58d6ff')+cRing(g0.plimit?100*gp.reduce((a,g)=>a+g.power,0)/gp.reduce((a,g)=>a+(g.plimit||0),0):0,'POWER',Math.round(gp.reduce((a,g)=>a+g.power,0))+'W',96,'of the cards\' limit','#58d6ff'):'');
+ const br=d.brains||[],live=br.filter(b=>b.status==='loaded'),run=live.reduce((a,b)=>a+(b.busy||0),0),par=live.reduce((a,b)=>a+(b.parallel||0),0);
+ document.getElementById('cmd-kpi').innerHTML=`<div><label>Loaded</label><div class=cmdbig>${live.length}<small>/ ${br.length}</small></div></div><div><label>Running</label><div class=cmdbig>${run}<small>REQ</small></div></div><div><label>Free lanes</label><div class=cmdbig>${Math.max(0,par-run)}<small>/ ${par}</small></div></div>`;
+ document.getElementById('cmd-brains').innerHTML=br.length?br.map(b=>`<div class=cmdrow><span class="dot ${b.status==='loaded'?(b.busy?'live':'ok'):b.status==='loading'?'live':b.failed?'red':''}"></span><b style="min-width:6.5em">${b.slot.toUpperCase()}</b><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${cmdEsc(b.name)}${b.lora?' +LoRA':''}${b.default?' ★':''}</span><span class=r>${b.status==='loaded'?(b.busy||0)+'/'+(b.parallel||'?')+' busy':cmdEsc(b.status)}</span></div>`).join(''):'<div class=cmdrow>no model slots set · see 🧬 Models</div>';
+ const at=d.attention||[];document.getElementById('cmd-attn-n').textContent=at.length?at.length+' item'+(at.length>1?'s':''):'all clear';
+ document.getElementById('cmd-attn').innerHTML=at.length?at.map(a=>`<div class=cmdrow><span class="dot ${a.level==='red'?'red':'bad'}"></span>${cmdEsc(a.text)}</div>`).join(''):'<div class=cmdrow><span class="dot ok"></span>Nothing needs you right now.</div>';
+ document.getElementById('cmd-prot').innerHTML=(d.protection||[]).map(p=>`<div class=cmdrow><span class="dot ${p.ok?'ok':'bad'}"></span><span>${cmdEsc(p.label)}</span><span class=r title="${cmdEsc(p.note)}">${cmdAgo(p.age)} · ${cmdEsc((p.note||'').slice(0,26))}</span></div>`).join('');
+ document.getElementById('cmd-sched').innerHTML=(d.schedule||[]).map(x=>`<div class=cmdrow><span class="dot" style="background:#d29922"></span>${cmdEsc(x.label)}<span class=r>${cmdIn(x.m)}</span></div>`).join('')||'<div class=cmdrow>nothing planned in the next 12 h</div>';
+ document.getElementById('cmd-act').innerHTML=(d.activity||[]).map(a=>`<div class=cmdrow><span class="dot ${a.kind==='mode'?'live':''}"></span>${cmdEsc(a.text)}<span class=r>${new Date(a.t*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span></div>`).join('')||'<div class=cmdrow>quiet so far</div>';
+ cmdTimeline(d)}
+function cmdTimeline(d){const cv=document.getElementById('cmd-tl');if(!cv||!cv.offsetParent)return;const dpr=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*dpr;cv.height=H*dpr;const x=cv.getContext('2d');x.scale(dpr,dpr);
+ const L=34,R=W-8,T=8,B=H-20,mid=L+(R-L)/2,now=d.now,X=t=>L+(t-(now-43200))/86400*(R-L),Y=v=>B-(B-T)*Math.max(0,Math.min(100,v))/100;
+ x.font='10px ui-monospace,monospace';x.fillStyle='#6e7681';x.strokeStyle='#21262d';x.lineWidth=1;
+ for(const v of[0,25,50,75,100]){x.beginPath();x.moveTo(L,Y(v));x.lineTo(R,Y(v));x.stroke();x.fillText(v+'%',2,Y(v)+3)}
+ for(let h=-12;h<=12;h+=3){const px=X(now+h*3600);x.beginPath();x.moveTo(px,T);x.lineTo(px,B);x.stroke();x.fillText(h===0?'NOW':(h>0?'+':'')+h+'h',px-(h===0?10:9),H-6)}
+ x.fillStyle='#a371f70d';x.fillRect(mid,T,R-mid,B-T);
+ const hist=d.hist||[],line=(get,col,fill)=>{const pts=hist.filter(h=>get(h)!=null);if(pts.length<2)return;x.beginPath();pts.forEach((h,i)=>{const px=X(h.t),py=Y(get(h));i?x.lineTo(px,py):x.moveTo(px,py)});
+  if(fill){x.lineTo(X(pts[pts.length-1].t),B);x.lineTo(X(pts[0].t),B);x.closePath();const g=x.createLinearGradient(0,T,0,B);g.addColorStop(0,col+'88');g.addColorStop(1,col+'05');x.fillStyle=g;x.fill();return}x.strokeStyle=col;x.lineWidth=1.4;x.stroke()};
+ line(h=>h.gpu&&h.gpu.length?Math.max(...h.gpu):null,'#a371f7',true);line(h=>h.gpu&&h.gpu.length?Math.max(...h.gpu):null,'#a371f7');line(h=>h.cpu,'#39d0c0');line(h=>h.ram,'#3fb950');
+ if(hist.length<2){x.fillStyle='#6e7681';x.fillText('collecting… one sample a minute',L+10,T+16)}
+ x.strokeStyle='#a371f7';x.lineWidth=2;x.beginPath();x.moveTo(mid,T);x.lineTo(mid,B);x.stroke();
+ (d.schedule||[]).forEach((s,i)=>{const px=X(s.t);x.fillStyle='#d29922';x.beginPath();x.moveTo(px,B);x.lineTo(px-5,B-9);x.lineTo(px+5,B-9);x.fill();x.strokeStyle='#d2992266';x.beginPath();x.moveTo(px,B-9);x.lineTo(px,T+14+i*12);x.stroke();x.fillStyle='#d29922';const t=s.label.split(' (')[0];x.fillText(t,Math.min(px+4,R-x.measureText(t).width),T+12+i*12)})}
+async function cmdPoll(){if(CMD.busy)return;CMD.busy=true;try{const r=await fetch('/command/state');cmdRender(await r.json())}catch(e){}CMD.busy=false}
+async function cmdMode(m){const el=document.getElementById('cmd-sub');el.textContent='switching to '+m.toUpperCase()+'…';try{el.textContent=await post('/command/mode',{mode:m})}catch(e){el.textContent='could not switch'}setTimeout(cmdPoll,800)}
+setInterval(()=>{if(document.hidden)return;if(CUR==='command'||document.querySelector('.pane.act .cmdstrip'))cmdPoll();else if(Date.now()%10000<3100)cmdPoll()},3000);
+window.addEventListener('resize',()=>{if(CMD.d&&CUR==='command')cmdTimeline(CMD.d)});
+setTimeout(cmdPoll,1500);
 function tab(t){if(t==='eng'){LIBSEC='eng';t='lib'}CUR=t;try{localStorage.setItem('mono-tab',t)}catch(e){}
 document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('act',x.dataset.t===t));
-document.querySelectorAll('.pane').forEach(x=>x.classList.toggle('act',x.id==='pane-'+t));
+document.querySelectorAll('.pane').forEach(x=>x.classList.toggle('act',x.id==='pane-'+t));if(t==='command'||document.querySelector('#pane-'+t+' .cmdstrip'))setTimeout(()=>CMD.d?cmdRender(CMD.d):cmdPoll(),0);
 const f=document.getElementById('f-'+t);if(f&&!f.src)f.src=f.dataset.src;if(t==='art')setTimeout(artLoad,0);if(t==='music')setTimeout(()=>{muLoadStations();muRenderEq();muUI()},0);
 if(t==='studio'){const f=document.getElementById('f-studio');if(!f.dataset.on){const u=location.protocol+'//'+location.hostname+':8188/';fetch(u,{mode:'no-cors'}).then(()=>{f.dataset.on=1;f.src=u;document.getElementById('studio-off').style.display='none'}).catch(()=>{document.getElementById('studio-off').style.display='block'})}}if(t==='term'){const f=document.getElementById('f-term');if(!f.dataset.on){f.dataset.on=1;const u=location.protocol+'//'+location.hostname+':7682/';fetch(u,{mode:'no-cors'}).then(()=>{f.src=u}).catch(()=>{document.getElementById('term-note').style.display='block'})}}if(t==='lib'){libSec(LIBSEC,true);libLoad()}if(t==='logs')loadLogs();if(t==='ai'&&window.NB&&NB&&document.getElementById('nb-chip').classList.contains('on'))NB.show();if(t==='harness'){hLoad();let hv='inst';try{hv=localStorage.getItem('mono-hview')||'inst'}catch(e){}hView(hv)}if(t==='bk')bkLoad();if(t==='neural'&&window.NN){if(!NN.loaded)nnLoad(false);NN.redraw=true;setTimeout(()=>{NN.redraw=true;if(NN.fitted)nnFit()},60)}if(t==='sys')nerd();if(t==='add')loadAdd();if(t==='dl'&&DL)renderDL(DL);if(t==='models')loadModels();history.replaceState(null,'','#'+t)}
 var LOGBUF=[],LOGPAGE=0,LOGMORE=false,LOGSIG='',LOGBUSY=false;
@@ -3239,7 +3604,7 @@ document.querySelectorAll('.spark').forEach(c=>{const it=its.find(i=>i.key===c.d
 document.querySelectorAll('.pmap').forEach(c=>{const it=its.find(i=>i.key===c.dataset.k);pmap(c,it&&it.map,c.dataset.c)});
 stacked(document.getElementById('c-total'),its,d.total_hist)}
 
-try{tab(['ai','harness','lib','eng','art','music','neural','dash','sys','bk','dl','add','logs','models','term','studio'].includes(T0)?T0:'ai');}catch(e){console.error(e)}
+try{tab(['command','ai','harness','lib','eng','art','music','neural','dash','sys','bk','dl','add','logs','models','term','studio'].includes(T0)?T0:'ai');}catch(e){console.error(e)}
 
 var ADD=null,OPENSET={},ARM={};
 async function loadAdd(){try{ADD=await fetch('/addons').then(r=>r.json());renderAdd()}catch(e){}}
@@ -5272,6 +5637,7 @@ THEMES = {
     "phosphor":  {"label": "Phosphor",   "desc": "green-screen hacker terminal",       "tint": 140, "tint_sat": 0.9, "cyan": 135, "blue": 160, "violet": 85},
     "ember":     {"label": "Ember",      "desc": "orange and crimson on charcoal",     "tint": 12,  "tint_sat": 0.8, "cyan": 20,  "blue": 345, "violet": 42},
     "deepsea":   {"label": "Deep Sea",   "desc": "teal and aqua on navy",              "tint": 205, "tint_sat": 1.7, "cyan": 165, "blue": 190, "violet": 215},
+    "command":   {"label": "Command",    "desc": "violet and lavender on deep purple-black", "tint": 262, "tint_sat": 1.6, "cyan": 278, "blue": 256, "violet": 300},
     "ghost":     {"label": "Ghost",      "desc": "near-monochrome, calm and quiet",    "tint": 215, "tint_sat": 0.35, "cyan": 210, "blue": 210, "violet": 210, "accent_sat": 0.16},
 }
 _HEX = re.compile(r"(?<![&\w])#([0-9a-fA-F]{6})(?![0-9a-fA-F]{3})")
@@ -7666,6 +8032,8 @@ class H(BaseHTTPRequestHandler):
             return
         if u.path == "/api":
             return self.send(json.dumps(STATE, default=str))
+        if u.path == "/command/state":
+            return self.send(json.dumps(command_state(), default=str))
         if u.path == "/logs":
             q = parse_qs(u.query)
             return self.send(json.dumps(list_logs(0 if q.get("all", ["0"])[0] == "1" else 12)))
@@ -7880,6 +8248,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps({"msg": r.get("msg") or r.get("error") or "done"}))
         if u == "/models/act":
             return self.send(json.dumps(models_act(body)))
+        if u == "/command/mode":
+            return self.send(json.dumps(command_mode(body)))
         if u in ("/webui/update", "/update/everything"):
             what = ["monolith-webui-update", "apply"] if u == "/webui/update" else ["monolith-addons", "update-all"]
             r = subprocess.run(["systemd-run", "--unit=monolith-" + ("webui-update" if u == "/webui/update" else "update-all"), "--collect", "--quiet",
@@ -11340,6 +11710,7 @@ if __name__ == "__main__":
     except Exception:
         LOG.error("fix_owner failed\n%s", traceback.format_exc())
     threading.Thread(target=_resolver, name="resolver", daemon=True).start()
+    cmd_load_file()
     threading.Thread(target=gpu_stream, name="gpu_stream", daemon=True).start()
     threading.Thread(target=spawn_watch, name="spawn_watch", daemon=True).start()
     threading.Thread(target=lambda: (time.sleep(20), backup_once()), name="backup_first", daemon=True).start()
@@ -11363,7 +11734,7 @@ if __name__ == "__main__":
     threading.Thread(target=music_all_loop, name="music_all", daemon=True).start()
     threading.Thread(target=owui_register_loop, name="owui_register", daemon=True).start()
     threading.Thread(target=libidx_loop, name="libidx", daemon=True).start()
-    for fn, every in ((sample, 1), (disk_loop, 5), (watch_jobs, 2), (scan_logs_once, 30), (graph_loop, 0.25), (addons_once, 15), (nerd_fast, 1), (libcats_once, 30), (catalog_once, 600), (media_catalog_once, 900), (nerd_procs, 3), (nerd_lat, 5), (nerd_slow, 120), (backup_once, 900)):
+    for fn, every in ((sample, 1), (disk_loop, 5), (watch_jobs, 2), (scan_logs_once, 30), (graph_loop, 0.25), (addons_once, 15), (nerd_fast, 1), (libcats_once, 30), (catalog_once, 600), (media_catalog_once, 900), (nerd_procs, 3), (nerd_lat, 5), (nerd_slow, 120), (backup_once, 900), (cmd_sample, 60)):
         threading.Thread(target=loop(fn, every), name=fn.__name__, daemon=True).start()
     for f in glob.glob(f"{LOG_DIR}/*"):
         give_to_user(f)

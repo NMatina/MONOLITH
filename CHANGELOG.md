@@ -1,5 +1,14 @@
 # Changelog
 
+## 8.8 (2026-12-20)
+
+- New ⌘ Command tab, the first tab: one screen for the whole machine. Ring gauges for every GPU (util, temp, power), segment meters for each card's VRAM, RAM and both disks, a CPU dial, the live brains with busy/free request lanes, "need attention", protection (Timeshift, code bundles, update, engine), mission control (next jobs) and an activity feed.
+- Modes in one click: FOCUS (default brain only), SWARM (the swarm slot only, HIGH unless changed), CREATE (cards freed for Studio) and IDLE (everything unloaded). The current mode is also detected on its own.
+- Timeline: the past 12 hours of GPU, CPU and RAM load (one sample a minute, kept across restarts in state/command.json) beside the next 12 hours of planned jobs.
+- The GPU reader now follows every card, not just the first, ready for the V100S pair.
+- Mini gauges sprinkled through the topbar (GPU load per card) and the top of Models, System, Harness and Backups; click any of them to open Command.
+- New purple theme "Command" (🎨 button): violet and lavender on deep purple-black. Eight themes now.
+
 ## 8.7 (2026-12-17)
 
 - llama.cpp b13436 and newer no longer built here: a new CUDA file pulls in GCC 12's AMX headers, which CUDA 12.0 cannot read, so every engine update (the nightly one too) stopped at the compile step. New engine patch `0002-cuda12.0-gcc12-pause.patch` fixes it, so updates move again and newer models load (Mistral 5 Nano / NemoChonk needs b13445 or later).

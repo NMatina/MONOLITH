@@ -3,8 +3,8 @@
 MONOLITH Dashboard — localhost dashboard: system, disk pie, downloads, resume, error logs.
 Install / reinstall from wherever this file lives:   sudo python3 monolith-dashboard.py --install  (installs the service copy in /opt/monolith/dashboard)
 Uses port 8820, or the next free port up to 8860. Stdlib only. Runs as root (reads snap Ollama blobs)."""
-VERSION = "MONOLITH 8.8 · 2026-12-20"
-RELEASE = "8.8"
+VERSION = "MONOLITH 8.9 · 2026-12-20"
+RELEASE = "8.9"
 import socket, collections, urllib.parse, base64, zlib, stat
 import os, re, glob, json, time, shutil, struct, threading, subprocess, platform, urllib.request, urllib.error
 from contextlib import ExitStack, contextmanager
@@ -2568,7 +2568,7 @@ input{background:#0d1117;color:#c9d1d9;border:var(--bw,1px) solid #30363d;border
 .panel.cpu{flex:1 1 0}.row3{flex:.66 1 0;min-height:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1vh}.row3 .panel{min-width:0}.row3 .leg2{gap:.2em .8em}.panel.mem .xl,.panel.net .xl,.panel.gpu .xl{display:none}
 .panel.mem h3,.panel.net h3,.panel.gpu h3{font-size:.85em;margin:0 0 .15em}.panel.mem .leg2,.panel.net .leg2,.panel.gpu .leg2{font-size:.76em}
 .panel.gauges{flex:2.75 1 0;background:radial-gradient(ellipse at 50% 0%,#15171b,#060708 70%);padding:.45em .55em}.panel.gauges h3{margin:0}
-.gzgrid{flex:1;min-height:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(4,minmax(0,1fr));gap:0 2px}
+.gzgrid{flex:1;min-height:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr)) minmax(0,1.45fr) minmax(0,1fr);grid-auto-flow:row dense;gap:0 2px}.gzgrid .gz.w2{grid-column:span 2}.gzgrid .gz.w3{grid-column:span 3}
 .gz{min-height:0;min-width:0;display:flex;background:none;border:0;box-shadow:none;padding:4px 0}.gz:nth-child(n+5){border-top:1px solid rgba(139,148,158,.5)}
 .gz canvas{width:100%;height:100%;flex:1;min-height:0;background:transparent;box-shadow:none;border-radius:0}
 .panel h3{margin:0 0 .4em;font-size:1em;color:#c9d1d9}
@@ -2713,13 +2713,12 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 #topg{display:inline-flex;gap:4px;align-items:center;cursor:pointer}#topg:empty{display:none}
 @media (max-width:1200px){.cmd{grid-template-columns:1fr 1fr}.cmd .span2{grid-column:1/-1}}
 </style></head><body>
-<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 8.8">8.8</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span id=topg onclick="tab('command')"></span><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
+<div class=topbar><h1 id=logo title="loading…">⬛ MONOLITH</h1><span id=nb-chip onclick="tab('ai');NB.show()" title="the brain is loading its model">⬡ NEURAL CORE <b id=nb-chipv>SYNC</b></span><button class=relb id=relb onclick="aboutOpen()" title="what's in MONOLITH 8.9">8.9</button><button class=relb style="margin-left:0;padding:.1em .35em" onclick="themeOpen()" title="colour theme">🎨</button><span id=topg onclick="tab('command')"></span><span class=howrap><button type=button id=homic class="homic off" aria-label="Hold to talk to MONOLITH" aria-pressed="false" aria-describedby="hophase" title="Hey MONOLITH: offline"
  onpointerdown="hoPtt(event,true)" onpointerup="hoPtt(event,false)" onpointercancel="hoPtt(event,false)" onlostpointercapture="hoPtt(event,false)"
  onkeydown="hoKey(event,true)" onkeyup="hoKey(event,false)" onblur="if(typeof HO.pointer==='string')hoRelease()" onclick="if(event.detail===0&&HO.up)hoPost('/wake',{})" oncontextmenu="event.preventDefault();hoPost('/mute',{})">
 <span class=hokey aria-hidden=true><i class=hocapsule></i><i class=hoyoke></i></span>
 <span class=hoscope><span class=hophase id=hophase>OFFLINE</span><span class=hobar id=hobar aria-hidden=true><i id=holv></i><b id=hogt></b></span></span></button></span>
 <div class=tabs>
-<div class=tab data-t=command onclick="tab('command')">⌘ Command</div>
 <div class=tab data-t=ai onclick="tab('ai')">🤖 MONOLITH<a class=pop id=ai href="http://localhost:8080" target=_blank title="open in its own tab" onclick="event.stopPropagation()">↗</a></div>
 <div class=tab data-t=harness onclick="tab('harness')">🛠 Harness<a class=pop href="/harness/open" target=_blank title="open DSH in its own tab" onclick="event.stopPropagation()">↗</a></div>
 <div class=tab data-t=lib onclick="tab('lib')">📚 Library<a class=pop id=lib href="http://localhost:8890" target=_blank title="open in its own tab" onclick="event.stopPropagation()">↗</a></div>
@@ -2735,6 +2734,7 @@ background:linear-gradient(180deg,#f2f2f2 0%,#b9b9b9 38%,#2c2c2c 44%,#2c2c2c 56%
 <div class=tab data-t=models onclick="tab('models')">🧬 Models</div>
 <div class=tab data-t=term onclick="tab('term')">⌨ Terminal</div>
 <div class=tab data-t=studio onclick="tab('studio')">🎨 Studio</div>
+<div class=tab data-t=command onclick="tab('command')">⌘ Command</div>
 </div>
 <div class=mini id=mini><span class=mgrip id=mgrip title="drag to move the music player (double-click: back to the corner)"></span><button onclick="muPrev()" title="previous">⏮</button><button id=mu-pp onclick="muToggle()" title="play / pause">▶</button><button onclick="muNext()" title="next">⏭</button><button id=mu-mute onclick="muMute()" title="mute">🔊</button>
 <canvas id=mu-eqc title="drag to move · double-click to open Music"></canvas><div class=mt onclick="tab('music')" title="open Music"><b id=mu-t>🎵 press ▶ for music</b><span id=mu-s>MONOLITH Synth · classical · free</span></div></div>
@@ -3604,7 +3604,7 @@ document.querySelectorAll('.spark').forEach(c=>{const it=its.find(i=>i.key===c.d
 document.querySelectorAll('.pmap').forEach(c=>{const it=its.find(i=>i.key===c.dataset.k);pmap(c,it&&it.map,c.dataset.c)});
 stacked(document.getElementById('c-total'),its,d.total_hist)}
 
-try{tab(['command','ai','harness','lib','eng','art','music','neural','dash','sys','bk','dl','add','logs','models','term','studio'].includes(T0)?T0:'ai');}catch(e){console.error(e)}
+try{tab(['ai','harness','lib','eng','art','music','neural','dash','sys','bk','dl','add','logs','models','term','studio','command'].includes(T0)?T0:'ai');}catch(e){console.error(e)}
 
 var ADD=null,OPENSET={},ARM={};
 async function loadAdd(){try{ADD=await fetch('/addons').then(r=>r.json());renderAdd()}catch(e){}}
@@ -3842,17 +3842,19 @@ const GZ=[
 {id:'gT',t:'GPU °C',lo:20,hi:95,lab:['20','45','70','95'],col:'#a371f7',z:[[.8,.92,'#ffd33d'],[.92,1,'#f85149']],v:()=>{const g=N_().gpu;return g?g.temp:null},f:v=>v.toFixed(0)+'°C'},
 {id:'gW',t:'GPU WATTS',lo:0,hi:70,lab:['0','20','40','70'],col:'#ffd33d',z:[[.85,1,'#f85149']],v:()=>{const g=N_().gpu;return g?g.power:null},f:v=>v.toFixed(0)+' W',hiF:()=>{const g=N_().gpu;return g&&g.plimit?g.plimit:70}},
 {id:'vram',t:'VRAM %',lo:0,hi:100,lab:['0','25','50','75','100'],col:'#d29922',z:[[.85,.95,'#ffd33d'],[.95,1,'#f85149']],v:()=>G&&G.vram?last(G.vram):null,f:v=>v.toFixed(0)+'%'},
-{id:'gFan',t:'GPU FAN',lo:0,hi:100,lab:['0','25','50','75','100'],col:'#39d0d8',v:()=>{const g=N_().gpu;return g?g.fan:null},rpm:()=>{const g=N_().gpu;return g&&g.fan_rpm>0?g.fan_rpm:null},f:v=>v.toFixed(0)+'%'},
+{id:'gFan',t:'IRIS CORE · GPU FAN',lo:0,hi:100,lab:['0','25','50','75','100'],col:'#39d0d8',v:()=>{const g=N_().gpu;return g?g.fan:null},rpm:()=>{const g=N_().gpu;return g&&g.fan_rpm>0?g.fan_rpm:null},f:v=>v.toFixed(0)+'%'},
 {id:'gClk',t:'GPU MHz',lo:0,hi:2200,lab:['0','550','1100','1650','2200'],col:'#7ee787',v:()=>{const g=N_().gpu;return g?g.clk:null},f:v=>v.toFixed(0),hiF:()=>{const g=N_().gpu;return g&&g.maxclk?Math.ceil(g.maxclk/100)*100:2200}},
 {id:'ping',t:'PING ms',log:true,lo:1,hi:1000,lab:['1','10','100','1000'],col:'#56d364',z:[[.6,.8,'#ffd33d'],[.8,1,'#f85149']],
  v:()=>{const l=last(N_().lat||[]);if(!l)return null;const a=[l.cf,l.g].filter(x=>x!=null);return a.length?a.reduce((p,q)=>p+q,0)/a.length:null},f:v=>v.toFixed(0)+' ms'},
+{id:'t12',t:'12 H LOAD',lo:0,hi:100,lab:['0','50','100'],col:'#2edcff',v:()=>null,f:v=>v.toFixed(0)},
 {id:'tcp',t:'TCP CONN',lo:0,hi:200,lab:['0','50','100','150','200'],col:'#ff7b72',v:()=>{const s=N_().sys;return s?s.tcp_est:null},f:v=>v.toFixed(0)}];
 // ── 1.0.3: each metric gets the chart type that suits it ──
+// 8.9: every gauge kept; the repeated rev counters become a mix of instruments, and a 12 h load graph is added.
 const GZK={cpuT:'tach',cpuF:'bigspark',load:'bars',ctx:'line',
- swap:'tach',nvT:'tach',dbusy:'hist',dio:'mirror',
- gT:'tach',gW:'tach',vram:'tach',gClk:'bigspark',
- gFan:'tach',fork:'hist',ping:'hist',tcp:'big'};
-const GZO=['cpuT','cpuF','load','ctx','swap','nvT','dbusy','dio','gT','gW','vram','gClk','gFan','fork','ping','tcp'];
+ swap:'segbar',nvT:'tach',dbusy:'hist',dio:'mirror',
+ gT:'thermo',gW:'seg',vram:'ring',gClk:'bigspark',
+ gFan:'iris',fork:'hist',ping:'hist',tcp:'big',t12:'tl12'};
+const GZO=['cpuT','cpuF','load','ctx','swap','nvT','dbusy','dio','gT','gW','vram','gClk','gFan','fork','ping','tcp','t12'];
 GZ.sort((a,b)=>GZO.indexOf(a.id)-GZO.indexOf(b.id));
 function gzSample(g,raw,raw2){const t=performance.now();if(g.lt&&t-g.lt<1000)return;g.lt=t;g.h=g.h||[];g.h2=g.h2||[];g.h.push(raw);g.h2.push(raw2);if(g.h.length>60){g.h.shift();g.h2.shift()}}
 function niceMax(v){if(!(v>0))return 1;const e=Math.pow(10,Math.floor(Math.log10(v))),m=v/e;return (m<=1?1:m<=2?2:m<=5?5:10)*e}
@@ -3931,10 +3933,10 @@ const lx=W*.72,lw=W*.42,lh=H*.26,ly=H*.36;x.save();x.fillStyle='#04080e';x.strok
 wVal(x,raw==null?'—':g.f(raw),lx,ly+lh/2+1,lw*.88,Math.max(13,lh*.66),c,raw==null);
 const hs=(g.h||[]).filter(q=>q!=null);if(hs.length>1)wSmall(x,Math.min(...hs).toFixed(0)+'–'+Math.max(...hs).toFixed(0)+'°C · 1 min',lx,{y:ly+lh+H*.04,s:H*.058},'center')}
 // ── 1.0.8: GPU fan as an LED bar meter (the spinning fans already live on the graphics-card picture) ──
-function wSeg(x,W,H,g,raw){const p=wPlot(x,W,H),n=12,fr=Math.min(1,Math.max(0,(raw||0)/100)),lit=raw==null?0:Math.round(fr*n),c=g.col;
+function wSeg(x,W,H,g,raw,hi){const p=wPlot(x,W,H),n=12,fr=raw==null?0:gzFrac(g,raw,hi||g.hi||100),lit=raw==null?0:Math.round(fr*n),c=g.col;
 const L=p.L+W*.05,R=p.R-W*.05,T=p.T+(p.B-p.T)*.58,B=p.B-(p.B-p.T)*.14,gap=(R-L)*.018,sw=(R-L-gap*(n-1))/n;x.save();
 for(let i=0;i<n;i++){const X=L+i*(sw+gap),on=i<lit,hgt=(B-T)*(.45+.55*(i+1)/n);x.fillStyle=on?c:'rgba(255,255,255,.06)';x.shadowColor=c;x.shadowBlur=on?8:0;x.fillRect(X,B-hgt,sw,hgt)}x.restore();
-wSmall(x,'100',p.R-4,{y:p.T+3,s:H*.06},'right');wVal(x,raw==null?'—':raw.toFixed(0)+'%',W/2,p.T+(p.B-p.T)*.3,W*.6,Math.max(13,H*.2),c,raw==null)}
+wSmall(x,String(Math.round(hi||g.hi||100)),p.R-4,{y:p.T+3,s:H*.06},'right');wVal(x,raw==null?'—':g.f(raw),W/2,p.T+(p.B-p.T)*.3,W*.6,Math.max(13,H*.2),c,raw==null)}
 // ── 1.0.9: GPU fan as a rev counter: wide half-moon sweep, LED segments, redline, needle ──
 // 1.1.8: ONE small-gauge style for the whole Gauges column: the rev-counter (LED arc, scale numbers, needle, red zone).
 // Works for any metric: range lo..hi (or hiF), scale from g.lab, amber/red zones from g.z. GPU FAN keeps its ×10 % face.
@@ -3960,8 +3962,71 @@ const rpm=fan&&g.rpm?g.rpm():null,txt=raw==null?'—':fan?(rpm?Math.round(rpm)+'
 wVal(x,txt,cx,cy-r*.2,r*.72,Math.max(12,r*.26),tc,raw==null);
 const cap=raw==null?'no reading':fan?(rpm?raw.toFixed(0)+'% fan':'fan speed · scale ×10 %'):(sub||'');
 if(cap)wSmall(x,cap,cx,{y:Math.min(H*.93,cy+r*.02),s:H*.06},'center')}
+// ── 8.9: three new instruments, so the Gauges column is not seven of the same rev counter ──
+// RING: a ticked 270° ring with a glowing value arc (VRAM). SEGBAR: a stack of LED rows, like a memory meter (SWAP).
+// 12 H: the last 12 hours of GPU / CPU / RAM load, one point a minute, kept across restarts (from /command/hist).
+const WRING={};function wRing(x,W,H,g,raw,hi,sub){const lo=g.lo||0;hi=hi||g.hi||100;if(raw!=null)WRING[g.id]=WRING[g.id]==null?raw:WRING[g.id]+(raw-WRING[g.id])*.15;else WRING[g.id]=null;
+const v=WRING[g.id],fr=v==null?0:Math.min(1,Math.max(0,(v-lo)/((hi-lo)||1))),c=zcol(g,fr),cx=W/2,cy=H*.56,r=Math.min(W*.3,H*.33),a0=Math.PI*.75,sw=Math.PI*1.5;x.save();
+x.fillStyle='#05080d';x.beginPath();x.arc(cx,cy,r*1.22,0,7);x.fill();chromeRing(x,cx,cy,r*1.22,Math.max(2,r*.06));
+for(let i=0;i<=36;i++){const f=i/36,a=a0+sw*f,big=i%9===0,on=v!=null&&f<=fr+.001,tc=zcol(g,f);x.strokeStyle=on?tc:'rgba(200,206,212,.22)';x.shadowColor=tc;x.shadowBlur=on&&big?6:0;x.lineWidth=big?2:1;
+x.beginPath();x.moveTo(cx+Math.cos(a)*r*1.1,cy+Math.sin(a)*r*1.1);x.lineTo(cx+Math.cos(a)*r*(big?.98:1.03),cy+Math.sin(a)*r*(big?.98:1.03));x.stroke()}x.shadowBlur=0;
+x.lineCap='round';x.lineWidth=r*.17;x.strokeStyle='rgba(46,220,255,.08)';x.beginPath();x.arc(cx,cy,r*.8,a0,a0+sw);x.stroke();
+if(v!=null&&fr>.004){x.strokeStyle=c;x.shadowColor=c;x.shadowBlur=14;x.beginPath();x.arc(cx,cy,r*.8,a0,a0+sw*fr);x.stroke()}x.restore();
+wVal(x,raw==null?'—':g.f(raw),cx,cy,r*1.15,Math.max(12,r*.42),c,raw==null);
+if(sub)wSmall(x,sub,cx,{y:Math.min(H*.9,cy+r*1.24),s:H*.06},'center')}
+function wSegbar(x,W,H,g,raw,hi,sub){const p=wPlot(x,W,H),rows=4,n=16,fr=raw==null?0:gzFrac(g,raw,hi||g.hi),lit=Math.round(fr*rows*n),c=zcol(g,fr);x.save();
+const L=p.L+W*.04,R=p.R-W*.04,T=p.T+(p.B-p.T)*.42,B=p.B-(p.B-p.T)*.1,gy=(B-T)*.12,rh=(B-T-gy*(rows-1))/rows,gx=(R-L)*.012,cw=(R-L-gx*(n-1))/n;
+for(let r=0;r<rows;r++)for(let i=0;i<n;i++){const k=r*n+i,on=k<lit,f=(k+.5)/(rows*n),cc=zcol(g,f);x.fillStyle=on?cc:'rgba(255,255,255,.06)';x.shadowColor=cc;x.shadowBlur=on?6:0;x.fillRect(L+i*(cw+gx),T+r*(rh+gy),cw,rh)}x.restore();
+wValTR(x,raw==null?'—':g.f(raw),p,H,c,raw==null);if(sub)wSmall(x,sub,p.L+5,{y:p.T+4,s:H*.06})}
+const T12={h:[],at:0,busy:false};
+function t12Pull(){if(T12.busy||Date.now()-T12.at<60000)return;T12.busy=true;T12.at=Date.now();fetch('/command/hist').then(r=>r.json()).then(j=>{T12.h=j.hist||[];T12.now=j.now}).catch(()=>{}).finally(()=>T12.busy=false)}
+function wTl12(x,W,H,g){t12Pull();const p=wPlot(x,W,H),now=T12.now||Date.now()/1000,X=t=>p.L+(p.R-p.L)*(1-(now-t)/43200),Y=v=>p.B-(p.B-p.T)*Math.max(0,Math.min(100,v))/100,h=T12.h;x.save();
+x.strokeStyle='rgba(255,255,255,.07)';x.lineWidth=1;for(let k=1;k<4;k++){const xx=p.L+(p.R-p.L)*k/4;x.beginPath();x.moveTo(xx,p.T);x.lineTo(xx,p.B);x.stroke()}
+const line=(get,col,fill)=>{const pts=h.filter(q=>get(q)!=null&&now-q.t<=43200);if(pts.length<2)return;x.beginPath();pts.forEach((q,i)=>{const px=X(q.t),py=Y(get(q));i?x.lineTo(px,py):x.moveTo(px,py)});
+if(fill){x.lineTo(X(pts[pts.length-1].t),p.B);x.lineTo(X(pts[0].t),p.B);x.closePath();const gr=x.createLinearGradient(0,p.T,0,p.B);gr.addColorStop(0,hexA(col,.55));gr.addColorStop(1,hexA(col,.03));x.fillStyle=gr;x.fill();return}
+x.strokeStyle=col;x.lineWidth=1.4;x.shadowColor=col;x.shadowBlur=5;x.stroke();x.shadowBlur=0};
+const gp=q=>q.gpu&&q.gpu.length?Math.max(...q.gpu):null;line(gp,AMB,true);line(gp,AMB);line(q=>q.cpu,'#ffc233');line(q=>q.ram,'#3fb950');x.restore();
+const s=Math.max(8,H*.058);x.save();x.font=`bold ${s}px ui-monospace,monospace`;x.textBaseline='top';x.textAlign='left';
+x.fillStyle=AMB;x.fillText('GPU',p.L+4,p.T+3);x.fillStyle='#ffc233';x.fillText('CPU',p.L+4+s*2.6,p.T+3);x.fillStyle='#3fb950';x.fillText('RAM',p.L+4+s*5.2,p.T+3);
+x.textBaseline='bottom';x.fillStyle='#6e7681';x.fillText('-12h',p.L+4,p.B-2);x.textAlign='right';x.fillText('now',p.R-4,p.B-2);
+if(h.length<2){x.textAlign='center';x.textBaseline='middle';x.fillText('filling in · 1 point a minute',(p.L+p.R)/2,(p.T+p.B)/2)}x.restore()}
+// ── 8.9: GPU FAN becomes the IRIS CORE. Outer scale ring = GPU load (lit segments; it turns, faster as load rises, full speed at 100 %).
+// The iris = AI inference: shut when no brain is answering, opening wider the more requests are running. Fan % / rpm stay underneath.
+const IRIS={a:0,rot:0,t:0,busy:0,par:0,loaded:0,at:0,pull:false};
+function irisPull(){if(IRIS.pull||Date.now()-IRIS.at<3000)return;IRIS.pull=true;IRIS.at=Date.now();fetch('/command/busy').then(r=>r.json()).then(j=>{IRIS.busy=j.busy||0;IRIS.par=j.parallel||0;IRIS.loaded=j.loaded||0}).catch(()=>{}).finally(()=>IRIS.pull=false)}
+function wIris(x,W,H,g,raw){irisPull();const now=performance.now(),dt=IRIS.t?Math.min(.1,(now-IRIS.t)/1000):0;IRIS.t=now;
+const gp=N_().gpu||{},load=gp.util!=null?gp.util:0,lf=Math.min(1,Math.max(0,load/100));IRIS.rot+=dt*lf*1.4;
+const want=IRIS.busy>0?Math.min(1,.45+.55*IRIS.busy/Math.max(1,IRIS.par||4)):0;IRIS.a+=(want-IRIS.a)*Math.min(1,dt*3);
+const cx=W/2,cy=H*.58,R=Math.min(H*.4,W*.25),c=AMB,c2=NRED;x.save();
+// scale ring: 32 lit/unlit segments, rotating
+const n=32,lit=Math.round(lf*n);x.translate(cx,cy);x.rotate(IRIS.rot);
+for(let i=0;i<n;i++){const a0=i/n*Math.PI*2+.03,a1=(i+1)/n*Math.PI*2-.03,on=i<lit;x.beginPath();x.arc(0,0,R,a0,a1);x.arc(0,0,R*.86,a1,a0,true);x.closePath();
+x.fillStyle=on?(i/n>.9?'#ff3b1f':i/n>.75?'#ffc233':c):'rgba(46,220,255,.07)';x.shadowColor=c;x.shadowBlur=on?8:0;x.fill()}
+x.shadowBlur=0;x.rotate(-IRIS.rot);
+// inner dashed track turning the other way
+x.rotate(-IRIS.rot*1.6);x.strokeStyle=hexA(c,.35);x.lineWidth=Math.max(1,R*.03);x.setLineDash([R*.06,R*.05]);x.beginPath();x.arc(0,0,R*.8,0,7);x.stroke();x.setLineDash([]);x.rotate(IRIS.rot*1.6);
+// iris housing
+const Ri=R*.74,ap=Ri*(.1+.78*IRIS.a);x.fillStyle='#05080d';x.beginPath();x.arc(0,0,Ri,0,7);x.fill();chromeRing(x,0,0,Ri,Math.max(1.5,R*.03));
+// blades: 9 overlapping leaves around an aperture that opens and twists
+const nb=9,tw=IRIS.a*1.1+IRIS.rot*.15;x.save();x.beginPath();x.arc(0,0,Ri*.97,0,7);x.clip();
+for(let i=0;i<nb;i++){const a=i/nb*Math.PI*2+tw,px=Math.cos(a)*ap,py=Math.sin(a)*ap,ta=a+Math.PI/2+.35,ex=px+Math.cos(ta)*Ri*2,ey=py+Math.sin(ta)*Ri*2,a2=a+Math.PI*2/nb,qx=Math.cos(a2)*ap,qy=Math.sin(a2)*ap;
+const gr=x.createLinearGradient(px,py,ex,ey);gr.addColorStop(0,hexA(c2,.55));gr.addColorStop(1,'rgba(10,16,28,.95)');x.fillStyle=gr;x.beginPath();x.moveTo(px,py);x.lineTo(ex,ey);x.lineTo(qx+Math.cos(ta+.7)*Ri*2,qy+Math.sin(ta+.7)*Ri*2);x.lineTo(qx,qy);x.closePath();x.fill();
+x.strokeStyle=hexA(c,.55);x.lineWidth=1;x.beginPath();x.moveTo(px,py);x.lineTo(ex,ey);x.stroke()}x.restore();
+// the opening: glows when the brains are working
+if(IRIS.a>.02){const gl=x.createRadialGradient(0,0,0,0,0,ap);gl.addColorStop(0,hexA(c,.55));gl.addColorStop(1,hexA(c,.05));x.fillStyle=gl;x.beginPath();x.arc(0,0,ap*.98,0,7);x.fill()}
+x.restore();
+// core label
+x.save();x.textAlign='center';x.textBaseline='middle';x.fillStyle=IRIS.a>.05?'#ffffff':hexA(c,.8);x.shadowColor=c;x.shadowBlur=IRIS.a>.05?10:4;
+x.font=`bold ${Math.max(8,R*.12)}px ui-monospace,monospace`;x.fillText('MONOLITH CORE',cx,cy-R*.05);x.font=`${Math.max(7,R*.1)}px ui-monospace,monospace`;x.fillStyle=IRIS.busy?'#3fb950':'#8b949e';
+x.fillText(IRIS.busy?'ACTIVE':IRIS.loaded?'READY':'ASLEEP',cx,cy+R*.13);x.restore();
+// side captions, like the reference panel
+const s=Math.max(8,H*.06),rpm=g.rpm?g.rpm():null;x.save();x.font=`bold ${s}px ui-monospace,monospace`;x.textBaseline='top';
+x.textAlign='left';x.fillStyle=hexA(c,.75);x.fillText('SCALE RING · GPU LOAD',W*.03,H*.78);x.fillStyle='#e6edf3';x.fillText(Math.round(load)+'% · '+(lf>=.99?'full turn':'turning'),W*.03,H*.78+s*1.3);
+x.textAlign='right';x.fillStyle=hexA(c,.75);x.fillText('IRIS · AI INFERENCE',W*.97,H*.78);x.fillStyle='#e6edf3';
+x.fillText(IRIS.busy?'open · '+IRIS.busy+' running':IRIS.loaded?'closed · model idle':'closed · no brain loaded',W*.97,H*.78+s*1.3);
+x.textAlign='left';x.textBaseline='top';x.fillStyle='#8b949e';x.fillText('FAN '+(raw==null?'—':raw.toFixed(0)+'%')+(rpm?' · '+Math.round(rpm)+' rpm':''),W*.03,H*.16);x.restore()}
 function drawWidget(g,raw,raw2){const d=dialCanvas('gz-'+g.id,1);if(!d)return;const {x,W,H}=d,k=GZK[g.id],hi=g.hiF?g.hiF():g.hi;wHead(x,W,H,g.t.replace('  ',' '));
-if(k==='line')wLine(x,W,H,g,raw);else if(k==='hist')wHist(x,W,H,g,raw,hi);else if(k==='mirror')wMirror(x,W,H,g);else if(k==='bars')wBars(x,W,H,g);else if(k==='fan')wFan(x,W,H,g,raw);else if(k==='thermo')wThermo(x,W,H,g,raw,hi);else if(k==='seg')wSeg(x,W,H,g,raw);else if(k==='tach'){let sub='';if(g.id==='swap'){const M=(G&&G.mem_now)||{};if(M.swap_total)sub=gb(M.swap||0)+' / '+gb(M.swap_total)}else if(g.id==='vram'){const gp=N_().gpu;if(gp&&gp.total)sub=gb(gp.used*1048576)+' / '+gb(gp.total*1048576)}wTach(x,W,H,g,raw,hi,sub)}
+if(k==='ring'){let sub='';if(g.id==='vram'){const gp=N_().gpu;if(gp&&gp.total)sub=gb(gp.used*1048576)+' / '+gb(gp.total*1048576)}wRing(x,W,H,g,raw,hi,sub)}else if(k==='segbar'){let sub='';if(g.id==='swap'){const M=(G&&G.mem_now)||{};if(M.swap_total)sub=gb(M.swap||0)+' / '+gb(M.swap_total)}wSegbar(x,W,H,g,raw,hi,sub)}else if(k==='tl12')wTl12(x,W,H,g);else if(k==='iris')wIris(x,W,H,g,raw);else if(k==='line')wLine(x,W,H,g,raw);else if(k==='hist')wHist(x,W,H,g,raw,hi);else if(k==='mirror')wMirror(x,W,H,g);else if(k==='bars')wBars(x,W,H,g);else if(k==='fan')wFan(x,W,H,g,raw);else if(k==='thermo')wThermo(x,W,H,g,raw,hi);else if(k==='seg')wSeg(x,W,H,g,raw,hi);else if(k==='tach'){let sub='';if(g.id==='swap'){const M=(G&&G.mem_now)||{};if(M.swap_total)sub=gb(M.swap||0)+' / '+gb(M.swap_total)}else if(g.id==='vram'){const gp=N_().gpu;if(gp&&gp.total)sub=gb(gp.used*1048576)+' / '+gb(gp.total*1048576)}wTach(x,W,H,g,raw,hi,sub)}
 else if(k==='pie'){let sub='';if(g.id==='swap'){const M=(G&&G.mem_now)||{};if(M.swap_total)sub=gb(M.swap||0)+' / '+gb(M.swap_total)}else{const gp=N_().gpu;if(gp&&gp.total)sub=gb(gp.used*1048576)+' / '+gb(gp.total*1048576)}wPie(x,W,H,g,raw,sub)}
 else if(k==='bigspark')wBig(x,W,H,g,raw,true);else wBig(x,W,H,g,raw,false,g.id==='tcp'?'established':'')}
 
@@ -4001,7 +4066,7 @@ x.save();const hb=x.createRadialGradient(cx-r*.03,cy-r*.03,1,cx,cy,r*.13);hb.add
 const gl=x.createLinearGradient(cx,cy-r,cx,cy);gl.addColorStop(0,'rgba(255,255,255,.07)');gl.addColorStop(1,'rgba(255,255,255,0)');x.fillStyle=gl;x.beginPath();x.ellipse(cx-r*.1,cy-r*.45,r*.85,r*.5,-.25,Math.PI,0);x.fill();x.restore()}
 function clusterTheme(g){const o=Object.create(g);o.col=AMB;o.col2=NRED;o.z=(g.z||[]).map(([a,b,c])=>[a,b,ZMAP(c)]);return o}
 
-function gzInit(){const el=document.getElementById('gzgrid');if(!el||el.childElementCount)return;el.innerHTML=GZ.map(g=>`<div class=gz title="${g.t}"><canvas id="gz-${g.id}"></canvas></div>`).join('')}
+function gzInit(){const el=document.getElementById('gzgrid');if(!el||el.childElementCount)return;el.innerHTML=GZ.map(g=>`<div class="gz${g.id==='gFan'?' w2':g.id==='t12'?' w3':''}" title="${g.t}"><canvas id="gz-${g.id}"></canvas></div>`).join('')}
 function gzFrac(g,v,hi){if(v==null||!isFinite(v))return 0;if(g.log){const L=Math.log10(Math.max(v,g.lo));return Math.min(1,Math.max(0,(L-Math.log10(g.lo))/(Math.log10(hi)-Math.log10(g.lo))))}return Math.min(1,Math.max(0,(v-g.lo)/(hi-g.lo)))}
 function drawGauges(){gzInit();DTX=1.4;try{for(const g of GZ){if(GZK[g.id]&&GZK[g.id]!=='gauge'){let r1=null,r2=null;try{r1=g.v();r2=g.v2?g.v2():null}catch(e){}if(r1!=null&&!isFinite(r1))r1=null;if(r2!=null&&!isFinite(r2))r2=null;gzSample(g,r1,r2);try{drawWidget(clusterTheme(g),r1,r2)}catch(e){console.warn('widget',g.id,e)}continue}const d=dialCanvas('gz-'+g.id,1);if(!d)continue;const {x,r,cx,cy}=d;const hi=g.hiF?g.hiF():g.hi;let raw=null;try{raw=g.v()}catch(e){}if(raw!=null&&isFinite(raw))g.cur=g.cur==null?raw:g.cur+(raw-g.cur)*.18;else raw=null;clusterDial(x,cx,cy,r,g,hi,g.cur,raw)}}finally{DTX=1}}
 setInterval(async()=>{if(CUR!=='dash')return;try{window.NERDD=await fetch('/nerd').then(r=>r.json())}catch(e){}},1000);
@@ -8032,6 +8097,16 @@ class H(BaseHTTPRequestHandler):
             return
         if u.path == "/api":
             return self.send(json.dumps(STATE, default=str))
+        if u.path == "/command/busy":
+            try:
+                br = cached("cmd_busy", 2, cmd_brains)
+            except Exception:
+                br = []
+            live = [b for b in br if b.get("status") == "loaded"]
+            return self.send(json.dumps({"busy": sum(b.get("busy") or 0 for b in live), "parallel": sum(b.get("parallel") or 0 for b in live), "loaded": len(live)}))
+        if u.path == "/command/hist":
+            with CMD_LOCK:
+                return self.send(json.dumps({"now": time.time(), "hist": list(CMD_HIST)}))
         if u.path == "/command/state":
             return self.send(json.dumps(command_state(), default=str))
         if u.path == "/logs":

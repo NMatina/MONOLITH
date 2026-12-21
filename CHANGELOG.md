@@ -1,5 +1,14 @@
 # Changelog
 
+## 8.9 (2026-12-20)
+
+- 📊 Dashboard is the main panel again: ⌘ Command moves to the end of the tab row and no longer opens first. Nothing was removed.
+- The Gauges column gets variety instead of seven identical rev counters. Every gauge is kept, only its instrument changes: SWAP % is now an LED-row meter, GPU °C a thermometer, GPU WATTS an LED staircase, VRAM % a ticked ring.
+- New IRIS CORE (on GPU FAN, double width): the outer scale ring lights with GPU load and turns, faster as load rises; the iris is AI inference, shut when no brain is answering and opening wider the more requests run. Fan % and rpm stay on it.
+- New 12 H LOAD graph under the gauges: the last 12 hours of GPU, CPU and RAM (one point a minute, kept across restarts).
+- New small endpoints for these: /command/busy and /command/hist.
+- The purple "Command" theme stays one of the 🎨 themes, like the others.
+
 ## 8.8 (2026-12-20)
 
 - New ⌘ Command tab, the first tab: one screen for the whole machine. Ring gauges for every GPU (util, temp, power), segment meters for each card's VRAM, RAM and both disks, a CPU dial, the live brains with busy/free request lanes, "need attention", protection (Timeshift, code bundles, update, engine), mission control (next jobs) and an activity feed.
